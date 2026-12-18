@@ -488,6 +488,10 @@ def main():
     case("doctor: reads the real nightly.py list as it stands", "doctor.night_save_rules", r.stdout.strip() == "True", (r.stdout + r.stderr).strip()[:120])
     # ======== end of v1.2.0 part B ========
 
+    # ======== v1.3.0 part A: guards, key scan, routing ========
+    v13a_cases(tmp, env)
+    # ======== end of v1.3.0 part A ========
+
     fails = [x for x in RESULTS if not x[2]]
     print("\n%d cases, %d passed, %d failed" % (len(RESULTS), len(RESULTS) - len(fails), len(fails)))
     if keep:
@@ -569,6 +573,358 @@ def v12a_cases(tmp, brain, home, env, base, job):
     alb = (brain / "upn" / "projects" / "wb--albania-tourism" / "NOW.md").read_text("utf-8")
     ok = ("- %s: Oman AIG fee check\n" % day) in oman and "not the Oman job" not in oman and "nothing to do with Oman" not in oman and "not the Oman job" in alb
     case("v12 night save: \"not the Oman job\" is not logged under Oman", "nightly.py save", ok, [l for l in oman.splitlines() if l.startswith("- %s" % day)][:1].__str__()[:110])
+
+
+# ---------------------------------------------------------------- v1.3.0 part A: git deny lines, credential reads, key scan, web-fetch row
+def fake_secret(n, seed):
+    """A made-up, random-looking string of n letters and digits (never a real key); built here so no key-shaped text sits in the kit."""
+    import base64
+    import hashlib
+    raw = b""
+    d = seed.encode()
+    while len(raw) < n * 2:
+        d = hashlib.sha256(d).digest()
+        raw += d
+    return base64.b64encode(raw).decode().replace("+", "").replace("/", "").replace("=", "")[:n]
+
+
+def v13a_cases(tmp, env):
+    g = lambda *a, **k: subprocess.run(["git"] + list(a), capture_output=True, text=True, encoding="utf-8", errors="replace", **k)
+    sid = "selftest-v13a"
+    home13 = tmp / "kit-home-v13"
+    brain13 = tmp / "v13 brain"
+    for d in (home13, brain13 / "wiki", brain13 / "upn" / "projects" / "x--y", brain13 / "_state"):
+        d.mkdir(parents=True, exist_ok=True)
+    (brain13 / "CLAUDE.md").write_text("# Brain\n", encoding="utf-8")
+    (brain13 / "wiki" / "index.md").write_text("# Index\n", encoding="utf-8")
+    (brain13 / "upn" / "projects" / "x--y" / "NOW.md").write_text("# NOW: x y\n", encoding="utf-8")
+    (home13 / "config.json").write_text(json.dumps({"brain": str(brain13), "role": "second"}), encoding="utf-8")   # second: the guard writes no hook here
+    env13 = dict(env, UPN_KIT_HOME=str(home13))
+    base13 = {"session_id": sid, "cwd": str(brain13)}
+    win_home = "C:\\Users\\jeremy"
+    SKIP = "--no-" + "verify"
+
+    def guard(label, tool, inp, expect_deny):
+        _, out, _ = run_hook("guards.py", dict(base13, hook_event_name="PreToolUse", tool_name=tool, tool_input=inp), env13)
+        denied = '"permissionDecision": "deny"' in out
+        case("v13 guards: " + label, "guards.py", denied == expect_deny, ("denied " if denied else "allowed ") + out[:100])
+
+    # ---- 1. git: no skipping the hooks, no moving the hooks folder (a hook deny holds in every permission mode)
+    for label, tool, cmd in [
+        ("git commit " + SKIP, "Bash", 'git commit %s -m "x"' % SKIP),
+        ("git commit -n", "Bash", 'git commit -n -m "x"'),
+        ("git commit -nm (joined flags)", "Bash", 'git commit -nm "x"'),
+        ("git commit -am ... -n", "Bash", 'git commit -am "x" -n'),
+        ("git commit message then " + SKIP, "Bash", 'git commit -m "x" %s' % SKIP),
+        ("git push " + SKIP, "Bash", "git push " + SKIP),
+        ("git push origin main " + SKIP, "Bash", "git push origin main " + SKIP),
+        ("git -C path commit -n", "Bash", 'git -C "C:\\Users\\jeremy\\second-brain" commit -n -m "x"'),
+        ("git.exe commit " + SKIP, "Bash", "git.exe commit %s -m x" % SKIP),
+        ("chained: add then commit " + SKIP, "Bash", 'git add . && git commit %s -m "y"' % SKIP),
+        ("PowerShell: push after a ;", "PowerShell", 'git commit -m "x"; git push ' + SKIP),
+        ("inside bash -c", "Bash", 'bash -c "git commit -n -m x"'),
+        ("git config core.hooksPath", "Bash", "git config core.hooksPath NUL"),
+        ("git config --unset core.hooksPath", "Bash", "git config --unset core.hooksPath"),
+        ("git config --global core.hooksPath", "Bash", "git config --global core.hooksPath C:\\empty"),
+        ("git -c core.hooksPath=... commit", "Bash", "git -c core.hooksPath=NUL commit -m x"),
+        ("git config CORE.HOOKSPATH (case)", "Bash", "git config CORE.HOOKSPATH x"),
+    ]:
+        guard("BLOCK " + label, tool, {"command": cmd}, True)
+    guard("BLOCK deleting the pre-commit hook (PowerShell)", "PowerShell", {"command": "Remove-Item .git\\hooks\\pre-commit"}, True)
+    guard("BLOCK deleting the pre-commit hook (rm)", "Bash", {"command": "rm .git/hooks/pre-commit"}, True)
+    guard("BLOCK writing into .git/hooks", "Write", {"file_path": str(brain13 / ".git" / "hooks" / "pre-commit"), "content": "exit 0"}, True)
+    guard("BLOCK editing .git/config", "Edit", {"file_path": str(brain13 / ".git" / "config"), "old_string": "a", "new_string": "b"}, True)
+    _, out, _ = run_hook("guards.py", dict(base13, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "git commit -n -m x"}), env13)
+    case("v13 guards: the git refusal says what to do instead", "guards.py", "ask" in out.lower() and "hook" in out.lower(), out[:160])
+    for label, cmd in [
+        ("git commit -m", 'git commit -m "fix the fee table"'),
+        ("git commit -am", 'git commit -am "update"'),
+        ("a message that mentions -n and the skip flag", 'git commit -m "we never use -n or %s here"' % SKIP),
+        ("a message with joined text -mnote", "git commit -mnote"),
+        ("git commit -F file", "git commit -F msg.txt"),
+        ("git push", "git push origin main"),
+        ("git push -n (a dry run)", "git push -n"),
+        ("git log -n 3", "git log --oneline -n 3"),
+        ("git status", "git status"),
+        ("git config user.name", 'git config user.name "Jeremy"'),
+        ("echo of the words", 'echo "git commit -n"'),
+        ("grep for the words", 'grep -r "no-verify" notes'),
+        ("a file called file-n.md", 'git commit -m "x" -- "file-n.md"'),
+        ("git diff --name-only", "git diff --cached --name-only"),
+    ]:
+        guard("ALLOW " + label, "Bash", {"command": cmd}, False)
+    guard("ALLOW writing a normal brain file", "Write", {"file_path": str(brain13 / "wiki" / "new.md"), "content": "x"}, False)
+
+    # ---- 2. credential files (Windows paths): Read, and the shell commands that read
+    for label, path in [
+        ("Windows .ssh key", win_home + "\\.ssh\\id_rsa"),
+        ("Windows .ssh config", win_home + "\\.ssh\\config"),
+        ("forward-slash .ssh key", "C:/Users/jeremy/.ssh/id_ed25519"),
+        ("Windows .aws credentials", win_home + "\\.aws\\credentials"),
+        ("Claude credentials file", win_home + "\\.claude\\.credentials.json"),
+        (".env in the brain", win_home + "\\second-brain\\.env"),
+        (".env.local", win_home + "\\second-brain\\site\\.env.local"),
+        (".env.production", win_home + "\\second-brain\\site\\.env.production"),
+        (".ENV in capitals", win_home + "\\second-brain\\.ENV"),
+        (".env with a trailing dot", win_home + "\\second-brain\\.env."),
+        (".env data stream", win_home + "\\second-brain\\.env::$DATA"),
+        ("a .. path into .ssh", win_home + "\\second-brain\\..\\.ssh\\id_rsa"),
+    ]:
+        guard("BLOCK Read " + label, "Read", {"file_path": path}, True)
+    _, out, _ = run_hook("guards.py", dict(base13, hook_event_name="PreToolUse", tool_name="Read", tool_input={"file_path": win_home + "\\.ssh\\id_rsa"}), env13)
+    case("v13 guards: the credential refusal is plain", "guards.py", "password" in out.lower() or "key" in out.lower(), out[:140])
+    for label, tool, cmd in [
+        ("cat ~/.ssh key", "Bash", "cat ~/.ssh/id_rsa"),
+        ("Get-Content .aws credentials", "PowerShell", "Get-Content $env:USERPROFILE\\.aws\\credentials"),
+        ("type .ssh key", "PowerShell", "type %USERPROFILE%\\.ssh\\id_ed25519"),
+        ("Get-Content .env", "PowerShell", "Get-Content .\\.env"),
+        ("cat .env.local", "Bash", "cat .env.local"),
+        ("cat the credentials file", "Bash", "cat ~/.claude/.credentials.json"),
+        ("copy .env out", "PowerShell", "Copy-Item .env C:\\temp\\x.txt"),
+    ]:
+        guard("BLOCK shell: " + label, tool, {"command": cmd}, True)
+    for label, path in [
+        ("a wiki page about env set-up", win_home + "\\second-brain\\wiki\\env-setup.md"),
+        ("a job NOW.md", win_home + "\\second-brain\\upn\\projects\\x--y\\NOW.md"),
+        ("Claude settings.json", win_home + "\\.claude\\settings.json"),
+        ("Claude CLAUDE.md", win_home + "\\.claude\\CLAUDE.md"),
+        ("the memory index", win_home + "\\.claude\\projects\\C--Users-jeremy-second-brain\\memory\\MEMORY.md"),
+        ("a Dropbox job file with AWS in its name", win_home + "\\UrbanPlaceNetwork Dropbox\\UPN_Server_01\\0. Projects\\10350 Oman\\AWS cost note.pdf"),
+        ("a file called environment.md", win_home + "\\second-brain\\wiki\\environment.md"),
+        ("a dotfile .environment-notes.md", win_home + "\\second-brain\\wiki\\.environment-notes.md"),
+        (".env.example (no secrets by definition)", win_home + "\\second-brain\\site\\.env.example"),
+        ("a folder called ssh-notes", win_home + "\\second-brain\\wiki\\ssh-notes\\setup.md"),
+        ("a Mac path in the brain", str(brain13 / "wiki" / "index.md")),
+    ]:
+        guard("ALLOW Read " + label, "Read", {"file_path": path}, False)
+    for label, tool, cmd in [
+        ("cat a wiki page", "Bash", "cat wiki/index.md"),
+        ("ls the .ssh folder (names only)", "Bash", "ls ~/.ssh"),
+        ("git add .gitignore", "Bash", "git add .gitignore"),
+        ("echo into .gitignore", "Bash", 'echo ".env" >> .gitignore'),
+        ("Get-Content a NOW.md", "PowerShell", "Get-Content .\\upn\\projects\\x--y\\NOW.md"),
+    ]:
+        guard("ALLOW shell: " + label, tool, {"command": cmd}, False)
+
+    # ---- 4. web-fetch row in the routing table
+    _, out, _ = run_hook("routing.py", dict(base13, hook_event_name="PreToolUse", tool_name="Agent", tool_input={"subagent_type": "web-fetch", "prompt": "read a page"}), env13)
+    case("v13 routing: web-fetch goes to sonnet", "routing.py", '"model": "sonnet"' in out, out[:110])
+    table = json.loads((HERE / "model-routing.json").read_text("utf-8")).get("agents", {})
+    case("v13 routing: the web-fetch row is sonnet at medium effort", "model-routing.json", table.get("web-fetch") == {"model": "sonnet", "effort": "medium"}, str(table.get("web-fetch")))
+    _, out, _ = run_hook("routing.py", dict(base13, hook_event_name="PreToolUse", tool_name="Agent", tool_input={"subagent_type": "web-fetch", "model": "haiku", "prompt": "x"}), env13)
+    case("v13 routing: a model named for web-fetch still wins", "routing.py", out == "", out[:90] or "(silent)")
+
+    # ---- 3. the key scan as a git pre-commit hook
+    scan = HERE / "precommit_keyscan.py"
+    case("v13 keyscan: the scanner file ships with the kit", "precommit_keyscan.py", scan.is_file(), "present" if scan.is_file() else "missing")
+    if not shutil.which("git"):
+        case("v13 keyscan", "git", False, "git is not installed")
+        return
+
+    def new_repo(name, name_user="Jeremy"):
+        r = tmp / name
+        r.mkdir(parents=True, exist_ok=True)
+        g("init", "-q", str(r))
+        g("-C", str(r), "config", "user.name", name_user)
+        g("-C", str(r), "config", "user.email", "x@example.com")
+        return r
+
+    def scan_stage(repo, files, extra_env=None):
+        for rel, body in files.items():
+            p = repo / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+            g("-C", str(repo), "add", "--", rel)
+        e = dict(os.environ, PYTHONIOENCODING="utf-8")
+        e.update(extra_env or {})
+        r = subprocess.run([PY, str(scan)], cwd=str(repo), capture_output=True, text=True, encoding="utf-8", env=e)
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    r1 = new_repo("v13-scan-1")
+    cases = [
+        ("an Anthropic key", "notes.md", "the key is sk-ant-api03-" + fake_secret(60, "a") + " ok\n"),
+        ("an OpenAI key", "openai.md", "OPENAI = sk-proj-" + fake_secret(48, "b") + "9\n"),
+        ("an AWS access key id", "aws.md", "id AKIA" + "ABCDEFGHIJKLMNOP" + " here\n"),
+        ("a GitHub token", "gh.md", "token ghp_" + fake_secret(36, "c") + "\n"),
+        ("a Google API key", "g.md", "key AIza" + fake_secret(35, "d") + "\n"),
+        ("a Slack token", "slack.md", "xoxb-" + "1234567890-" + fake_secret(24, "e") + "\n"),
+        ("a Stripe live key", "stripe.md", "sk_live_" + fake_secret(24, "f") + "\n"),
+        ("a private key block", "k.md", "-----BEGIN RSA PRIVATE " + "KEY-----\nabc\n"),
+        ("a bearer token", "bearer.md", "Authorization: Bearer " + fake_secret(40, "g") + "\n"),
+        ("a quoted api_key value", "cfg.json", '{"api_key": "' + fake_secret(32, "h") + '"}\n'),
+        ("an .env style secret line", "x.md", "export SERVICE_SECRET=" + fake_secret(32, "i") + "\n"),
+        ("a password set in code", "p.py", "password = '" + fake_secret(24, "j") + "'\n"),
+        ("a JWT", "jwt.md", "eyJ" + fake_secret(20, "k") + ".eyJ" + fake_secret(20, "l") + "." + fake_secret(20, "m") + "\n"),
+        ("a key in a file with spaces and a non-English letter in its name", "wiki/Notes \u00e9t\u00e9 2.md", "k sk-ant-api03-" + fake_secret(60, "n") + "\n"),
+        ("a .env file by its name", ".env", "A=1\n"),
+        ("an .env.production file by its name", ".env.production", "A=1\n"),
+        ("a private key file by its name", "id_rsa", "x\n"),
+    ]
+    for label, rel, body in cases:
+        g("-C", str(r1), "reset", "-q")
+        code, out = scan_stage(r1, {rel: body})
+        key_text = body.strip().split()[-1]
+        shown = rel.replace("\\", "/") in out.replace("\\", "/")
+        case("v13 keyscan: BLOCK " + label, "precommit_keyscan.py", code == 1 and "stopped" in out.lower() and shown and (len(key_text) < 30 or key_text not in out), out[:150].replace("\n", " "))
+    g("-C", str(r1), "reset", "-q")
+    code, out = scan_stage(r1, {"wiki/ok.md": "# Oman AIG\nThe fee table is on page 4. Contact Jeremy on 07700 900123. Job 10350.\n"})
+    case("v13 keyscan: ALLOW a normal wiki page", "precommit_keyscan.py", code == 0, out[:100] or "(silent)")
+    fp = {
+        "a git hash": "commit 6e2ebb4a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e merged\n",
+        "a UUID": "id 123e4567-e89b-12d3-a456-426614174000\n",
+        "a long Dropbox path": "C:\\Users\\jeremy\\UrbanPlaceNetwork Dropbox\\UPN_Server_01\\0. Projects\\10350 MOHUP Oman AIG\\Issued\\tender.pdf\n",
+        "the word password in prose": "Reset your password from the sign-in page; the token expires after an hour.\n",
+        "a short password example": "password = 'changeme'\n",
+        "a placeholder key": 'api_key = "YOUR_API_KEY_GOES_HERE_PLEASE_REPLACE"\n',
+        "a long url": "https://www.example.com/a/very/long/path/with-many-parts/and-more-parts/index.html?utm_source=newsletter&utm_medium=email\n",
+        "a task slug": "see task-planning-and-delivery-of-the-oman-aig-tender-in-two-parts\n",
+        "a hyphenated name with sk-": "risk-assessment-sk-1-sk-learn-notes\n",
+        "a data image line": "data:image/png;base64," + "iVBORw0KGgo" * 40 + "\n",
+    }
+    for label, body in fp.items():
+        g("-C", str(r1), "reset", "-q")
+        code, out = scan_stage(r1, {"fp.md": body})
+        case("v13 keyscan: ALLOW " + label, "precommit_keyscan.py", code == 0, out[:110] or "(silent)")
+    g("-C", str(r1), "reset", "-q")
+    code, out = scan_stage(r1, {"d.md": "docs example sk-ant-api03-" + fake_secret(60, "o") + "  keyscan:allow\n"})
+    case("v13 keyscan: keyscan:allow on the line lets that line through", "precommit_keyscan.py", code == 0, out[:100] or "(silent)")
+    g("-C", str(r1), "reset", "-q")
+    code, out = scan_stage(r1, {"e.md": "an example file is fine\n", ".env.example": "KEY=your-key-here\n"})
+    case("v13 keyscan: .env.example is not held", "precommit_keyscan.py", code == 0, out[:100] or "(silent)")
+    # only added lines count: an old key that is being deleted does not hold up the commit
+    r2 = new_repo("v13-scan-2")
+    (r2 / "old.md").write_text("old key sk-ant-api03-" + fake_secret(60, "p") + "\n", encoding="utf-8")
+    g("-C", str(r2), "add", "old.md")
+    g("-C", str(r2), "commit", "-q", "-m", "old", SKIP)
+    code, out = scan_stage(r2, {"old.md": "the key is gone\n"})
+    case("v13 keyscan: removing a key is allowed", "precommit_keyscan.py", code == 0, out[:100] or "(silent)")
+    code, out = scan_stage(r2, {"old.md": "the key is gone\nnew key sk-ant-api03-" + fake_secret(60, "q") + "\n"})
+    case("v13 keyscan: a key added to an existing file is found", "precommit_keyscan.py", code == 1, out[:120].replace("\n", " "))
+    code, out = scan_stage(r2, {"old.md": "the key is gone\n++ not a header sk-ant-api03-" + fake_secret(60, "r") + "\n"})
+    case("v13 keyscan: a line that starts with ++ is still scanned", "precommit_keyscan.py", code == 1, out[:120].replace("\n", " "))
+
+    # install, chain, uninstall, update
+    r3 = new_repo("v13-install")
+    run = lambda *a: subprocess.run([PY, str(scan)] + list(a), capture_output=True, text=True, encoding="utf-8", cwd=str(tmp), env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    out = run("--install", str(r3))
+    hook = r3 / ".git" / "hooks" / "pre-commit"
+    body = hook.read_bytes() if hook.exists() else b""
+    case("v13 keyscan: --install writes the hook and a copy of the scanner", "precommit_keyscan.py --install", hook.exists() and (r3 / ".git" / "hooks" / "upn_keyscan.py").exists() and out.returncode == 0, (out.stdout + out.stderr).strip()[:120])
+    case("v13 keyscan: the hook file has Unix line endings (Git for Windows runs it with sh)", "pre-commit", body.startswith(b"#!/bin/sh\n") and b"\r" not in body, repr(body[:30]))
+    st = run("--status", str(r3))
+    case("v13 keyscan: --status says installed", "precommit_keyscan.py --status", "installed" in st.stdout.lower() and "not installed" not in st.stdout.lower(), st.stdout.strip()[:100])
+    again = run("--install", str(r3))
+    case("v13 keyscan: installing twice changes nothing", "precommit_keyscan.py --install", hook.exists() and hook.read_bytes() == body and not (r3 / ".git" / "hooks" / "pre-commit.upn-previous").exists(), (again.stdout + again.stderr).strip()[:100])
+    (r3 / "a.md").write_text("clean text\n", encoding="utf-8")
+    g("-C", str(r3), "add", "a.md")
+    c = g("-C", str(r3), "commit", "-q", "-m", "clean")
+    case("v13 keyscan: a real git commit with clean text goes through the hook", "git commit", c.returncode == 0 and g("-C", str(r3), "log", "--oneline").stdout.strip() != "", (c.stdout + c.stderr).strip()[:100] or "committed")
+    (r3 / "b.md").write_text("k sk-ant-api03-" + fake_secret(60, "s") + "\n", encoding="utf-8")
+    g("-C", str(r3), "add", "b.md")
+    c = g("-C", str(r3), "commit", "-q", "-m", "with key")
+    n_commits = len(g("-C", str(r3), "log", "--oneline").stdout.strip().split("\n"))
+    case("v13 keyscan: a real git commit holding a key is refused", "git commit", c.returncode != 0 and n_commits == 1 and "stopped" in (c.stdout + c.stderr).lower(), (c.stdout + c.stderr).strip()[:140].replace("\n", " "))
+    case("v13 keyscan: the refusal never prints the whole key", "git commit", fake_secret(60, "s") not in (c.stdout + c.stderr), "key not echoed")
+    case("v13 keyscan: the refusal does not suggest skipping the hooks", "git commit", "verify" not in (c.stdout + c.stderr).lower(), "no skip advice")
+    g("-C", str(r3), "reset", "-q")
+    (r3 / "b.md").unlink()
+    # a hook already there is kept and still runs
+    r4 = new_repo("v13-chain")
+    (r4 / ".git" / "hooks").mkdir(exist_ok=True)
+    (r4 / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\necho OLD-HOOK-RAN >> \"$(dirname \"$0\")/ran.txt\"\nexit 0\n", encoding="utf-8")
+    os.chmod(r4 / ".git" / "hooks" / "pre-commit", 0o755)
+    run("--install", str(r4))
+    (r4 / "a.md").write_text("clean\n", encoding="utf-8")
+    g("-C", str(r4), "add", "a.md")
+    c = g("-C", str(r4), "commit", "-q", "-m", "x")
+    ran = (r4 / ".git" / "hooks" / "ran.txt").exists()
+    case("v13 keyscan: a pre-commit hook already there is kept and still runs", "pre-commit.upn-previous", c.returncode == 0 and ran and (r4 / ".git" / "hooks" / "pre-commit.upn-previous").exists(), (c.stdout + c.stderr).strip()[:100] or "old hook ran")
+    un = run("--uninstall", str(r4))
+    after = r4 / ".git" / "hooks" / "pre-commit"
+    restored = after.exists() and after.read_text("utf-8").startswith("#!/bin/sh\necho OLD-HOOK-RAN") and not (r4 / ".git" / "hooks" / "upn_keyscan.py").exists()
+    case("v13 keyscan: --uninstall puts the old hook back", "precommit_keyscan.py --uninstall", restored, (un.stdout + un.stderr).strip()[:100])
+    # core.hooksPath is honoured, no .git means skip
+    r5 = new_repo("v13-hookspath")
+    (r5 / "myhooks").mkdir()
+    g("-C", str(r5), "config", "core.hooksPath", "myhooks")
+    run("--install", str(r5))
+    case("v13 keyscan: a repo's own hooks folder (core.hooksPath) is used", "precommit_keyscan.py --install", (r5 / "myhooks" / "pre-commit").exists(), "myhooks/pre-commit present" if (r5 / "myhooks" / "pre-commit").exists() else "not there")
+    nogit = tmp / "v13-nogit"
+    nogit.mkdir()
+    ng = run("--install", str(nogit))
+    case("v13 keyscan: a folder with no git save point is skipped, no .git made", "precommit_keyscan.py --install", ng.returncode == 0 and not (nogit / ".git").exists(), (ng.stdout + ng.stderr).strip()[:100])
+    # speed: a first save of a few thousand files
+    r6 = new_repo("v13-speed")
+    for i in range(2500):
+        d = r6 / ("folder %d" % (i % 25))
+        d.mkdir(exist_ok=True)
+        (d / ("note %d.md" % i)).write_text("Meeting notes number %d.\nThe fee table is on page %d.\n" % (i, i % 40), encoding="utf-8")
+    g("-C", str(r6), "add", "-A")
+    t0 = time.time()
+    r = subprocess.run([PY, str(scan)], cwd=str(r6), capture_output=True, text=True, encoding="utf-8")
+    took = time.time() - t0
+    case("v13 keyscan: 2,500 staged files scan in under 15 seconds", "precommit_keyscan.py", r.returncode == 0 and took < 15, "%.1f s" % took)
+
+    # the night save must still commit: clean files go in, the file with a key is held back and listed
+    brain_n = new_repo("v13-night", "Louis")
+    (brain_n / "CLAUDE.md").write_text("# Brain\n", encoding="utf-8")
+    (brain_n / "wiki").mkdir()
+    (brain_n / "wiki" / "index.md").write_text("# Index\n", encoding="utf-8")
+    (brain_n / "_state").mkdir()
+    g("-C", str(brain_n), "add", "-A")
+    g("-C", str(brain_n), "-c", "user.name=UPN kit", "-c", "user.email=kit@localhost", "commit", "-q", "-m", "first", SKIP)
+    home_n = tmp / "kit-home-night"
+    home_n.mkdir(exist_ok=True)
+    (home_n / "config.json").write_text(json.dumps({"brain": str(brain_n)}), encoding="utf-8")
+    env_n = dict(env, UPN_KIT_HOME=str(home_n))
+    run("--install", str(brain_n))
+    (brain_n / "wiki" / "today.md").write_text("# Today\nGood notes.\n", encoding="utf-8")
+    (brain_n / "wiki" / "oops.md").write_text("pasted key sk-ant-api03-" + fake_secret(60, "t") + "\n", encoding="utf-8")
+    r = subprocess.run([PY, str(HERE / "nightly.py"), "save", "2026-12-18"], capture_output=True, text=True, encoding="utf-8", env=env_n)
+    files = g("-C", str(brain_n), "show", "--name-only", "--format=%s", "HEAD").stdout
+    held = (home_n / "keyscan-held.txt").read_text("utf-8") if (home_n / "keyscan-held.txt").exists() else ""
+    case("v13 night save: still commits, with the clean file in it", "nightly.py save", "Night save" in files and "wiki/today.md" in files, (r.stdout + r.stderr).strip()[:110].replace("\n", " ") + " | " + files.replace("\n", " ")[:60])
+    case("v13 night save: the file holding a key is left out of the commit", "nightly.py save", "wiki/oops.md" not in files and "Night save" in files, files.replace("\n", " ")[:80])
+    case("v13 night save: the held file is listed for the person (keyscan-held.txt), key not shown", "keyscan-held.txt", "wiki/oops.md" in held and fake_secret(60, "t") not in held, held[:100].replace("\n", " ") or "(no list)")
+    (brain_n / "wiki" / "oops.md").unlink()
+    (brain_n / "wiki" / "only.md").write_text("only a key sk-ant-api03-" + fake_secret(60, "u") + "\n", encoding="utf-8")
+    r = subprocess.run([PY, str(HERE / "nightly.py"), "save", "2026-12-19"], capture_output=True, text=True, encoding="utf-8", env=env_n)
+    case("v13 night save: a night with only a key file ends quietly, no crash", "nightly.py save", r.returncode == 0 and "Traceback" not in r.stderr, (r.stdout + r.stderr).strip()[:110].replace("\n", " "))
+    (brain_n / "wiki" / "only.md").unlink()
+    # a person's own commit (not the night save) with a key is refused, not quietly trimmed
+    (brain_n / "wiki" / "mine.md").write_text("key sk-ant-api03-" + fake_secret(60, "v") + "\n", encoding="utf-8")
+    g("-C", str(brain_n), "add", "wiki/mine.md")
+    c = g("-C", str(brain_n), "commit", "-q", "-m", "mine")
+    case("v13 keyscan: the person's own commit with a key is refused outright", "git commit", c.returncode != 0, (c.stdout + c.stderr).strip()[:100].replace("\n", " "))
+    g("-C", str(brain_n), "reset", "-q")
+
+    # ambient: the guard puts the hook in by itself on the first shell command of a session, main computer only
+    brain_a = new_repo("v13-ambient")
+    (brain_a / "CLAUDE.md").write_text("# B\n", encoding="utf-8")
+    (brain_a / "wiki").mkdir()
+    home_a = tmp / "kit-home-ambient"
+    home_a.mkdir(exist_ok=True)
+    (home_a / "config.json").write_text(json.dumps({"brain": str(brain_a)}), encoding="utf-8")
+    env_a = dict(env, UPN_KIT_HOME=str(home_a))
+    run_hook("guards.py", {"session_id": "amb1", "cwd": str(brain_a), "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git status"}}, env_a)
+    case("v13 keyscan: the guard installs the hook by itself in the brain (main computer)", "guards.py", (brain_a / ".git" / "hooks" / "pre-commit").exists(), "hook present" if (brain_a / ".git" / "hooks" / "pre-commit").exists() else "no hook")
+    brain_s = new_repo("v13-second")
+    (brain_s / "CLAUDE.md").write_text("# B\n", encoding="utf-8")
+    (brain_s / "wiki").mkdir()
+    home_s = tmp / "kit-home-second"
+    home_s.mkdir(exist_ok=True)
+    (home_s / "config.json").write_text(json.dumps({"brain": str(brain_s), "role": "second"}), encoding="utf-8")
+    run_hook("guards.py", {"session_id": "amb2", "cwd": str(brain_s), "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git status"}}, dict(env, UPN_KIT_HOME=str(home_s)))
+    case("v13 keyscan: on a second computer the guard leaves the repo alone", "guards.py", not (brain_s / ".git" / "hooks" / "pre-commit").exists(), "no hook written")
+    # a byte order mark at the start of config.json (Windows Notepad adds one) must not wipe the allow list: the mirror stays writable
+    mirror = tmp / "UrbanPlaceNetwork Dropbox" / "Jeremy Salmon" / "second-brain-mirror"
+    mirror.mkdir(parents=True, exist_ok=True)
+    (mirror / "index.md").write_text("mirrored\n", encoding="utf-8")
+    bad_home = tmp / "kit-home-bom"
+    bad_home.mkdir(exist_ok=True)
+    (bad_home / "config.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"brain": str(brain_a), "role": "second", "allow": [str(mirror)]}).encode())
+    _, out, _ = run_hook("guards.py", {"session_id": "amb3", "cwd": str(brain_a), "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": str(mirror / "index.md"), "content": "x"}}, dict(env, UPN_KIT_HOME=str(bad_home)))
+    case("v13 guards: a config.json with a byte order mark still keeps its allow list", "guards.py", '"permissionDecision": "deny"' not in out, out[:90] or "(allowed)")
 
 
 if __name__ == "__main__":
