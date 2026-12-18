@@ -667,6 +667,7 @@ def v13a_cases(tmp, env):
         (".env.production", win_home + "\\second-brain\\site\\.env.production"),
         (".ENV in capitals", win_home + "\\second-brain\\.ENV"),
         (".env with a trailing dot", win_home + "\\second-brain\\.env."),
+        (".env.example (the same rule as .env.*, as in Louis's own list)", win_home + "\\second-brain\\site\\.env.example"),
         (".env data stream", win_home + "\\second-brain\\.env::$DATA"),
         ("a .. path into .ssh", win_home + "\\second-brain\\..\\.ssh\\id_rsa"),
     ]:
@@ -692,7 +693,6 @@ def v13a_cases(tmp, env):
         ("a Dropbox job file with AWS in its name", win_home + "\\UrbanPlaceNetwork Dropbox\\UPN_Server_01\\0. Projects\\10350 Oman\\AWS cost note.pdf"),
         ("a file called environment.md", win_home + "\\second-brain\\wiki\\environment.md"),
         ("a dotfile .environment-notes.md", win_home + "\\second-brain\\wiki\\.environment-notes.md"),
-        (".env.example (no secrets by definition)", win_home + "\\second-brain\\site\\.env.example"),
         ("a folder called ssh-notes", win_home + "\\second-brain\\wiki\\ssh-notes\\setup.md"),
         ("a Mac path in the brain", str(brain13 / "wiki" / "index.md")),
     ]:
@@ -779,6 +779,8 @@ def v13a_cases(tmp, env):
         "a long url": "https://www.example.com/a/very/long/path/with-many-parts/and-more-parts/index.html?utm_source=newsletter&utm_medium=email\n",
         "a task slug": "see task-planning-and-delivery-of-the-oman-aig-tender-in-two-parts\n",
         "a hyphenated name with sk-": "risk-assessment-sk-1-sk-learn-notes\n",
+        "an image address with sk- inside it": "https://cdn.example.com/v/t51_n.jpg?stp=c0&_nc_sk-9T1" + "Ab3xYz7Qw2Lm9Pq4Rs8Tu6Vv1Ww5Xx0Yy" + "&oh=00\n",
+        "a short test password in a test file": 'TEST_PASSWORD = "local-test-only-3Rk9"\n',
         "a data image line": "data:image/png;base64," + "iVBORw0KGgo" * 40 + "\n",
     }
     for label, body in fp.items():
@@ -916,6 +918,32 @@ def v13a_cases(tmp, env):
     (home_s / "config.json").write_text(json.dumps({"brain": str(brain_s), "role": "second"}), encoding="utf-8")
     run_hook("guards.py", {"session_id": "amb2", "cwd": str(brain_s), "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git status"}}, dict(env, UPN_KIT_HOME=str(home_s)))
     case("v13 keyscan: on a second computer the guard leaves the repo alone", "guards.py", not (brain_s / ".git" / "hooks" / "pre-commit").exists(), "no hook written")
+    # deny lines in Claude's own settings (settings_deny.py): merged, nothing else lost, safe to repeat, undoable
+    sd = HERE / "settings_deny.py"
+    sfile = tmp / "settings-test.json"
+    sfile.write_bytes(b"\xef\xbb\xbf" + json.dumps({"model": "opus", "permissions": {"allow": ["Bash(ls*)"], "deny": ["Read(~/old)"]}, "hooks": {"x": 1}}).encode())
+    sdr = lambda *a: subprocess.run([PY, str(sd)] + list(a) + ["--file", str(sfile)], capture_output=True, text=True, encoding="utf-8", env=env13)
+    before = sfile.read_bytes()
+    r = sdr("--dry-run")
+    case("v13 settings: --dry-run shows the lines and changes nothing", "settings_deny.py", sd.is_file() and sfile.read_bytes() == before and "Would add" in r.stdout, r.stdout.strip()[:80])
+    r = sdr("--apply")
+    got = json.loads(sfile.read_text("utf-8")) if sfile.exists() else {}
+    deny = (got.get("permissions") or {}).get("deny", [])
+    need = ["Bash(git commit --no-verify*)", "Bash(git commit -n*)", "PowerShell(git push --no-verify*)", "Bash(git config core.hooksPath*)",
+            "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(**/.env)", "Read(**/.env.*)", "Read(~/.claude/.credentials.json)"]
+    case("v13 settings: --apply adds the deny lines, keeps every other setting, drops the BOM", "settings_deny.py", all(n in deny for n in need) and "Read(~/old)" in deny and got.get("model") == "opus" and got.get("hooks") == {"x": 1} and got["permissions"]["allow"] == ["Bash(ls*)"] and not sfile.read_bytes().startswith(b"\xef\xbb\xbf"), r.stdout.strip()[:100])
+    case("v13 settings: a backup of the old file was kept", "settings_deny.py", any(p.name.startswith("settings-test.json.upn-backup-") for p in tmp.iterdir()), "backup present")
+    once = sfile.read_bytes()
+    r = sdr("--apply")
+    case("v13 settings: applying twice adds nothing", "settings_deny.py", sfile.read_bytes() == once and "Nothing to add" in r.stdout, r.stdout.strip()[:80])
+    r = sdr("--remove")
+    got = json.loads(sfile.read_text("utf-8"))
+    case("v13 settings: --remove takes out only the kit's lines", "settings_deny.py", got["permissions"]["deny"] == ["Read(~/old)"] and got.get("model") == "opus", r.stdout.strip()[:80])
+    bad = tmp / "settings-bad.json"
+    bad.write_text("{ not json", encoding="utf-8")
+    r = subprocess.run([PY, str(sd), "--apply", "--file", str(bad)], capture_output=True, text=True, encoding="utf-8", env=env13)
+    case("v13 settings: a settings file that is not JSON is left alone", "settings_deny.py", r.returncode == 1 and bad.read_text("utf-8") == "{ not json", r.stdout.strip()[:80])
+
     # a byte order mark at the start of config.json (Windows Notepad adds one) must not wipe the allow list: the mirror stays writable
     mirror = tmp / "UrbanPlaceNetwork Dropbox" / "Jeremy Salmon" / "second-brain-mirror"
     mirror.mkdir(parents=True, exist_ok=True)

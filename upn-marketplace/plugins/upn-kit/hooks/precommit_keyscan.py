@@ -56,7 +56,7 @@ PLACEHOLDER = re.compile(r"(?i)example|your[_-]|xxxx|placeholder|changeme|replac
 # (label, regex, needs_digit_and_letter_with_entropy, group)  -- the first four are exact shapes and need no further test
 RULES = [
     ("an Anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"), None, 0),
-    ("an OpenAI key", re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-|svcacct-|admin-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}"), None, 0),
+    ("an OpenAI key", re.compile(r"(?<![A-Za-z0-9_./-])sk-(?:proj-|svcacct-|admin-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}"), None, 0),
     ("an AWS access key id", re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA)[0-9A-Z]{16}(?![A-Z0-9])"), None, 0),
     ("an AWS secret key", re.compile(r"(?i)aws_?secret_?access_?key[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+=]{40}"), None, 0),
     ("a GitHub token", re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})"), None, 0),
@@ -68,8 +68,8 @@ RULES = [
     ("a private key", re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"), None, 0),
     ("a JWT token", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), None, 0),
     ("a bearer token", re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{30,})"), 3.3, 1),
-    ("a secret set in quotes", re.compile(r"(?i)\b[\w.-]*(?:api[_-]?key|apikey|secret|token|passwd|password|pwd|auth)[\w.-]*[\"']?\s*[:=]\s*[\"']([A-Za-z0-9/+_=.~!@#$%^&*-]{20,})[\"']"), 3.3, 1),
-    ("a secret set in an environment file", re.compile(r"^\s*(?:export\s+|set\s+)?[A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*\s*=\s*([^\s\"'#]{20,})\s*$"), 3.3, 1),
+    ("a secret set in quotes", re.compile(r"(?i)\b[\w.-]*(?:api[_-]?key|apikey|secret|token|passwd|password|pwd|auth)[\w.-]*[\"']?\s*[:=]\s*[\"']([A-Za-z0-9/+_=.~!@#$%^&*-]{24,})[\"']"), 3.3, 1),
+    ("a secret set in an environment file", re.compile(r"^\s*(?:export\s+|set\s+)?[A-Z][A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD)[A-Z0-9_]*\s*=\s*([^\s\"'#]{24,})\s*$"), 3.3, 1),
 ]
 # files that are secrets by their name (an example file for a team to copy is not)
 SECRET_NAME = re.compile(r"(?i)(?:^|/)(?:\.env(?:\.[^/]*)?|\.credentials\.json|id_rsa|id_dsa|id_ecdsa|id_ed25519|\.netrc)$")

@@ -20,7 +20,7 @@ v1.3.0 adds three more refusals (a hook's deny holds in every permission mode, s
     merge, rebase and am), switch them off (`core.hooksPath`, also with `git -c`), or delete or rewrite files in
     `.git/hooks` or `.git/config`. The key scan lives in that hook, so skipping it would defeat it.
   * credential files, on Windows or Mac paths: Read (and shell commands that read: cat, type, Get-Content, copy, grep and
-    the like) refuses `.ssh` and `.aws` folders, `.env` and `.env.*` (not `.env.example`, `.sample`, `.template`, `.dist`),
+    the like) refuses `.ssh` and `.aws` folders, `.env` and `.env.*` (examples included, as in Louis's own rules),
     and `.claude/.credentials.json`. Listing a folder, and every normal brain, wiki, memory or Dropbox read, is untouched.
   * the key scan hook (precommit_keyscan.py) is put into the brain's git save point by itself, once per session, on the
     main computer only; a second computer, or a brain with no git save point, is left alone.
@@ -396,7 +396,6 @@ READERS = {"cat", "type", "get-content", "gc", "more", "less", "head", "tail", "
            "select-string", "sls", "findstr", "grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "sort", "base64", "certutil", "strings", "xxd",
            "od", "hexdump", "source", ".", "import-clixml", "get-filehash", "tar", "zip", "compress-archive", "7z", "curl", "wget"}
 ENV_FILE = re.compile(r"^\.env(?:$|[.*?\[])")
-ENV_OK = re.compile(r"\.(?:example|sample|template|dist)$")
 
 CRED_WHY = ("GUARD: %s holds passwords or keys, so Claude does not read it. If a setting from it is needed, ask the person to tell you "
             "the value, or to put the value somewhere safe for you.")
@@ -419,7 +418,7 @@ def credential_path(path):
         return True
     if base == ".credentials.json" and len(parts) >= 2 and parts[-2] == ".claude":
         return True
-    if ENV_FILE.match(base) and not ENV_OK.search(base):
+    if ENV_FILE.match(base):
         return True
     return False
 
@@ -449,7 +448,6 @@ def ambient_key_scan(d):
         flag = _lib.session_file(d.get("session_id"), "keyscan")
         if flag.exists():
             return
-        flag.write_text("1", encoding="utf-8")
         brain = cfg.get("brain")
         root = Path(brain) if brain and Path(brain).is_dir() else None
         if root is None and d.get("cwd"):
@@ -458,8 +456,9 @@ def ambient_key_scan(d):
                 if (p / "CLAUDE.md").is_file() and ((p / "wiki").is_dir() or (p / "upn").is_dir()):
                     root = p
                     break
-        if root is None:
-            return
+        if root is None or not (root / ".git").exists():
+            return   # no save point yet (Prompt 1 makes it): try again on a later command
+        flag.write_text("1", encoding="utf-8")
         import precommit_keyscan
         precommit_keyscan.ensure_installed(root)
     except Exception:
