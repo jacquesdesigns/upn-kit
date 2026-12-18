@@ -53,7 +53,7 @@ DATA = Path(os.environ.get("UPN_KIT_HOME") or (Path.home() / ".claude" / "upn-ki
 # a made-up or example value is not a secret: these words in a value switch the loose rules off
 PLACEHOLDER = re.compile(r"(?i)example|your[_-]|xxxx|placeholder|changeme|replace|dummy|sample|redacted|<[^>]*>|\.\.\.|token_here|key_here")
 
-# (label, regex, needs_digit_and_letter_with_entropy, group)  -- the first four are exact shapes and need no further test
+# (label, regex, needs_digit_and_letter_with_entropy, group): the first four are exact shapes and need no further test
 RULES = [
     ("an Anthropic key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"), None, 0),
     ("an OpenAI key", re.compile(r"(?<![A-Za-z0-9_./-])sk-(?:proj-|svcacct-|admin-)?(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}"), None, 0),
