@@ -1216,6 +1216,24 @@ def v13c_cases(tmp, env):
     r = subprocess.run([PY, "-c", "import nightly; print(nightly.repeated_rules('%s'))" % d1], capture_output=True, text=True, cwd=str(HERE), env=env13)
     case("v13c night notes: a rule with a repeat date today is listed as taught twice", "nightly.repeated_rules", "(2" in r.stdout or ", 2)" in r.stdout, r.stdout.strip()[:100])
 
+    # the prompts and the notes beside the kit (the repo root is four folders above hooks/)
+    top = HERE.parent.parent.parent.parent
+    p1 = (top / "PROMPT-1.md").read_text("utf-8") if (top / "PROMPT-1.md").exists() else ""
+    p2 = (top / "PROMPT-2.md").read_text("utf-8") if (top / "PROMPT-2.md").exists() else ""
+    wn = (top / "WHATS-NEW-1.3.md").read_text("utf-8") if (top / "WHATS-NEW-1.3.md").exists() else ""
+    if p1 and p2:
+        case("v13c prompts: both resume (already done, skipping) and neither stalls on a question", "PROMPT-1.md, PROMPT-2.md",
+             all("already done, skipping" in x and "Never stall on a question" in x for x in (p1, p2)), "both carry the two rules")
+        case("v13c prompts: the lean pass defaults to leaving everything as it is", "PROMPT-1.md", "Leave everything as it is?" in p1 and "skipped by choice" in p1 and "I don't know" in p1, "default stated")
+        case("v13c prompts: the Dropbox rule in CLAUDE.md is asked once with its exact wording", "PROMPT-1.md", "Step 4b" in p1 and "save NEW files into job folders" in p1 and "CLAUDE.md.bak" in p1, "Step 4b present")
+        case("v13c prompts: Prompt 2 compares the two Claude versions, offers the deny lines, names the key scan", "PROMPT-2.md",
+             "claude --version" in p2 and "anthropic.claude-code" in p2 and "settings_deny.py\" --apply" in p2 and "checked for pasted secret keys" in p2, "all three present")
+        bad = [n for n, t in (("PROMPT-1", p1), ("PROMPT-2", p2), ("WHATS-NEW", wn)) if "\u2014" in t or re.search(r"\w -- \w", t)]
+        case("v13c prompts: no em dashes or double dashes", "PROMPT-1.md, PROMPT-2.md, WHATS-NEW-1.3.md", not bad, ", ".join(bad) or "clean")
+        case("v13c notes: WHATS-NEW-1.3.md is at most 12 lines", "WHATS-NEW-1.3.md", 0 < len(wn.strip().splitlines()) <= 12, "%d lines" % len(wn.strip().splitlines()))
+    else:
+        case("v13c prompts: found beside the kit (skipped in a copy that carries no prompts)", "PROMPT-1.md", True, "not in this copy")
+
 
 if __name__ == "__main__":
     try:
