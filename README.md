@@ -6,11 +6,11 @@ For James and Jeremy. Plain English, one page.
 
 1. **Get the kit.** Open PowerShell and paste this one line (it copies the kit into your user folder; no sign-in is needed):
    `git clone https://github.com/jacquesdesigns/upn-kit.git "$env:USERPROFILE\upn-kit"`
-   No Git yet? `winget install Git.Git`, then close and reopen PowerShell. If GitHub is blocked on your network, unzip `upn-kit.zip` from the Dropbox link into your user folder instead, so you have `upn-kit\upn-marketplace`.
+   No Git yet? `winget install Git.Git`, then close and reopen PowerShell. If GitHub is blocked, or Louis has sent you `upn-kit-1.3.0.zip`, use the zip instead: save it in your Downloads folder and Prompt 2 unzips it for you (it renames any old `upn-kit` folder first, nothing is deleted). By hand: `Expand-Archive "$env:USERPROFILE\Downloads\upn-kit-1.3.0.zip" "$env:USERPROFILE"`, which gives you `upn-kit\upn-marketplace`.
 2. **Prompt 1.** Open your second brain folder in VS Code, start a new Claude conversation and paste everything below the line in `PROMPT-1.md`. Answer its yes or no questions. It makes the save point first. Nothing is deleted.
 3. **Prompt 2.** Start another new conversation and paste everything below the line in `PROMPT-2.md`. It installs the kit, tests every piece and makes a small report zip for Louis.
 
-Then do the same on your other computer. To update later: `git -C "$env:USERPROFILE\upn-kit" pull`, then `claude plugin marketplace update upn-marketplace` and `claude plugin update upn-kit@upn-marketplace`.
+Then do the same on your other computer. Both prompts can be pasted again at any time: they skip what is done. **Already on an earlier version?** Update with the new zip (or `git -C "$env:USERPROFILE\upn-kit" pull`), then `claude plugin marketplace update upn-marketplace` and `claude plugin update upn-kit@upn-marketplace`, then start a new conversation. What changed is in `WHATS-NEW-1.3.md`.
 
 ## What it is
 
@@ -19,6 +19,7 @@ One add-on for your own Claude Code. You install it from a short prompt (Prompt 
 ## What it does for you
 
 **It stops mistakes before they happen.**
+- Before every git save in your brain, a key scan checks that no secret key or password is being saved (new in 1.3). Claude also cannot read `.ssh`, `.aws` or `.env` files.
 - Claude can read Dropbox and save new files into job folders, but cannot overwrite, edit, move, rename or delete anything there; `20. RAW` stays read-only. This covers the Dropbox connector in Claude as well as files on your computer.
 - After every file it writes, em dashes, double dashes and American spellings are caught and fixed straight away.
 - Before it edits anything in a job folder, it has to have read that job's `NOW.md`.
@@ -53,7 +54,7 @@ The kit never changes your Dropbox copy of the brain: its schedule, where it cop
 
 ## How to install
 
-1. Get the kit into your user folder (so you have `upn-kit\upn-marketplace`): the `git clone` line at the top of this page, or, as a fallback, unzip `upn-kit.zip` there.
+1. Get the kit into your user folder (so you have `upn-kit\upn-marketplace`): the `git clone` line at the top of this page, or the zip `upn-kit-1.3.0.zip` (see above). The kit is version 1.3.0 when `upn-kit\upn-marketplace\plugins\upn-kit\.claude-plugin\plugin.json` says so.
 2. Open your second brain folder in VS Code. Start a new Claude conversation. Paste **PROMPT-1.md** (below the line). Answer its yes/no questions. It makes the save point, tidies the memory, adds the memory to your Dropbox copy and lists what you do not use. Nothing is deleted.
 3. Start another new conversation. Paste **PROMPT-2.md**. It installs what the kit needs, installs the kit, runs a test for every piece and sets up the two nightly tasks. At the end it makes a small zip report. Send that to Louis.
 4. **Then do the same on your other computer** (open the brain there, run Prompt 1, then Prompt 2). Prompt 1 asks which computer is your main one and how you use the other. On the second computer the kit gives you the hooks, skills and search, but it does not run the night save or the night notes (they would write into the Dropbox copy). The main computer does those.
