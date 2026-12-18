@@ -1,6 +1,56 @@
-# TESTS: UPN kit, 25 Oct 2026 (v1.0.0), retested 5 Nov 2026 (v1.1.0, then v1.1.1, then v1.2.0)
+# TESTS: UPN kit, 25 Oct 2026 (v1.0.0), retested 5 Nov 2026 (v1.1.0, then v1.1.1, then v1.2.0), then 18 Dec 2026 (v1.3.0)
 
 Where each test ran is stated on its line. Mac is the build machine. PC is the studio Windows PC (Windows, PowerShell over ssh, user claude-remote, non-admin, Python 3.13.15, Node 24, Git 2.55). A failure stays a failure.
+
+## 18 Dec 2026: v1.3.0
+
+What changed: three builds merged on branch v13 (A: refusals and the key scan; B: the health check, proof and the night rules; C: the mirror log, the prompts that resume, the packaging), then fixes found by walking the real states of Jeremy and James (their 18 Dec audits). Version 1.2.0 to 1.3.0 in both manifests. The self-test has 379 cases. No new skills or commands. Where a test ran: Mac (build machine, Python 3.15), PC (studio Windows PC over ssh, user claude-remote, non-admin, Python 3.13.15, Claude 2.1.318). A failure stays a failure.
+
+### One row per change
+
+| Change | Where | How it is tested | Result |
+|---|---|---|---|
+| A. `settings_deny.py`: 25 deny lines for Claude's own settings file, with `--dry-run`, `--apply` (backup kept, every other setting kept, BOM read), `--status`, `--remove` | Mac, PC | selftest "v13" cases; PC walk applies them to a copy of a settings file twice | PASS |
+| A. `guards.py`: no `git commit --no-verify`, no moving the git hooks folder, no reading credential folders and files (`.ssh`, `.aws`, `.env` and `.env.*`, Claude's sign-in file), Windows paths included | Mac, PC | selftest (131 part A cases, 92 fail on 1.2.0); PC walk: a search of `.ssh` and `git commit --no-verify` refused | PASS |
+| A. Pre-commit key scan (`precommit_keyscan.py`): a save of your own that holds a pasted key is stopped with a plain message; the night save leaves just that file out, saves the rest, lists it in `keyscan-held.txt`; installed by the kit once a save point exists | Mac, PC | selftest; PC walks: a fake key in a wiki file is held back, the clean file is saved, the list never shows the key | PASS |
+| A. `model-routing.json`: a web-fetch row (sonnet, medium) | Mac | selftest | PASS |
+| B. Doctor: installed kit older than the clone is AMBER with the two update lines; a mirror task whose last result is a crash code is RED; an unreadable `config.json` is RED and never overwritten; no NOW.md files is one plain line, not a fault; `config.json` and `rules.json` read past a BOM | Mac, PC | selftest (36 part B cases, 20 fail on 1.2.0) | PASS |
+| B. Memory nudge: one line in the PostToolUse voice hook when `MEMORY.md` passes about 10,000 bytes | Mac | selftest | PASS |
+| B. Proof: a "done" about a page, or a research answer called confirmed, when nothing was opened or searched, is sent back; an honest "Not checked:" line passes | Mac | selftest | PASS |
+| B. Night notes: rules corrected twice or more this week, one line | Mac | selftest | PASS |
+| C. Doctor `mirror_log`: RED on a negative robocopy code logged as OK; reads a UTF-16 log (PowerShell's default); ignores a crash older than 14 days; a missing log is skipped quietly | Mac | selftest "v13c doctor" cases | PASS |
+| C. Doctor AMBER while `keyscan-held.txt` exists; a clean night save clears it | Mac, PC | selftest; PC walks | PASS |
+| C. `hooks.json` PreToolUse matcher includes `Grep|Glob` | Mac, PC | selftest; PC walk reads the installed copy | PASS |
+| C. `catch.py`: a rule taught again adds today's date to `repeats` | Mac | selftest | PASS |
+| C. Night job shim reads `config.json` past a BOM (a Notepad BOM made the night jobs crash) | Mac, PC | selftest; PC walks start from a config.json saved with a BOM | PASS (bug found by the first PC walk, fixed) |
+| D. `mirror_log` may be a folder of one-log-per-run files (James's mirror): the doctor reads the newest five | Mac, PC | selftest (3 cases); PC: a UTF-16 crash line in the newest of three logs turns the doctor RED, clean logs stay silent | PASS |
+| D. A `keyscan-held.txt` whose listed files are all deleted or moved away is stale: the doctor says nothing (the list otherwise clears only on a night with something else to save) | Mac, PC | selftest (2 cases); PC: file deleted, doctor silent; file edited, next night save includes it and clears the list | PASS (found by the James walk) |
+| Prompts 1 and 2 resume: every step checks first, says "already done, skipping"; a second paste changes nothing; no step stalls on a question; Step 4 defaults to leaving everything as it is; Step 4b asks once about the CLAUDE.md Dropbox rule | Mac, PC | selftest wording cases; PC walks: second paste leaves config, CLAUDE.md, memory, git and plugin list byte for byte the same | PASS (code stands in for Claude, see below) |
+| Prompt 1 for James's state: root `MEMORY.md` moved with the CLAUDE.md line that names it, the other project's `MEMORY.md` left alone; no git repo (save point from scratch); a mirror that logs one file per run and runs weekly under a backslash task name; an "only when I ask" Dropbox rule is shown and changed on a yes | Mac, PC | selftest (3 wording cases); PC James walk, below | PASS |
+| Prompt 2 compares the two `claude` versions and gives the one update line; offers the deny lines after a yes; unzips the 1.3.0 zip if the clone is not 1.3.0; names the key scan in its report; moves the old 2 Oct studio skills and the old `studio-builder` and `studio-judge` agents aside (never deletes) and ignores the synced Dropbox plugin that appears twice | Mac, PC | selftest wording cases; PC James walk | PASS |
+| `WHATS-NEW-1.3.md` is 10 lines; README install and update lines | Mac | selftest (at most 12 lines, no em dash, no double dash) | PASS |
+| Both manifests valid | PC (claude 2.1.318) | `claude plugin validate` on both | PASS (notes a missing plugin README, LICENSE and icon, a directory-listing note only) |
+| Full self-test | Mac | `python3 -I selftest.py` | PASS, 379 of 379 |
+| Full self-test from the unzipped zip | PC | `python -I selftest.py` from `kit_root`, in both walks | PASS, 379 of 379 |
+
+### The walks on the PC (18 Dec)
+
+Code stands in for Claude: each walk runs, as a script, the checks and edits a prompt tells Claude to make, on a fake brain, with a real `claude plugin` install from the unzipped zip. It proves the prompts' instructions are right, safe to repeat and fit the state. It does not prove Claude follows them word for word.
+
+**Jeremy's state** (config.json saved WITH a BOM, a save point commit, no plugin, no NOW.md, six handover files, a mirror script that logs robocopy crashes as OK): Prompt 1 from Step 4 pasted twice, second paste changed nothing; Prompt 2 marketplace add, install (list shows 1.3.0 enabled), first session start fills `kit_root` and `python_exe` and drops the BOM, 25 deny lines applied, self-test 379 of 379, voice check and Dropbox guard (new file allowed; overwrite, edit, rename, delete and `20. RAW` refused), the mirror allow list read past a BOM, `.ssh` search refused, key scan installed, both tasks created and removed, the night save command run by hand (clean file saved, key file held, amber line shown). All PASS. A kit at 1.2.0 updated by the zip (old folder renamed and kept, zip unzipped, list says 1.3.0, the two update lines are a harmless no-op, pasting again changes nothing): PASS.
+
+**James's state** (`C:\...\Second Brain` with a space in the path; no `config.json`; brain not a git repo; root `MEMORY.md` of 13,874 bytes in 34 lines named by CLAUDE.md; auto-memory folder empty; a second `MEMORY.md` in another project's memory folder; eight old skills and two old agents from 2 Oct; Dropbox plugin installed twice; a weekly Friday mirror task that writes one log file per run into a folder; an "only when I ask" Dropbox rule; clone at 1.2.0 never installed): 70 rows, 68 PASS, 2 NOT VERIFIED (listed below). In short:
+- Prompt 1: config.json made (role main), git init and the save point made from scratch with `20. RAW`, `.raw` and `.playwright-mcp` left out, the root index became hubs under the auto-memory folder with all 33 facts kept and the CLAUDE.md line that named the root file changed in the same step (backup kept, the other project's `MEMORY.md` untouched), the memory folder added to the mirror script (old script kept as `.bak`, the script run once, 5 of 5 files copied, one new log file written), `mirror_log` set to the log folder, Step 4 skipped by choice, Step 4b changed his one Dropbox line only. Pasted a second time: config, CLAUDE.md, memory index and files, git log and status identical.
+- Prompt 2: all eight old skills and both old agents moved aside to `skills-retired-2-oct` and `agents-retired-2-oct` (his own docx, xlsx and dataviz, the old studio kit's config and both Dropbox plugin copies untouched), the 1.2.0 clone renamed and the zip unzipped, install shows 1.3.0 enabled, first session start adds `kit_root` and `python_exe` and keeps every key he had, the snippet appended once, deny lines applied, self-test 379 of 379, all Dropbox guard checks with a path containing a space, key scan installed, both tasks created (next run 23:00) and removed, the night save and the night notes commands run by hand. Pasted a second time: nothing changed.
+- The doctor on his weekly mirror task (last run 7 days ago, result 0, day-first date): no red line; ten days since the last run: RED. A crash in the newest of his per-run logs: RED, in plain words. His clean state: no mirror line at all.
+
+### Not verified, and why
+
+- **A live Claude session.** `claude -p` on the PC says "this login reached its time limit", so neither prompt was run through Claude and no hook was seen firing inside a live session. The walks above are code, not Claude following the prompts. Not worked around.
+- **Task Scheduler firing.** `schtasks /run` over ssh is accepted but the task never starts (Last Result 267011, never ran): this user has no desktop login, and a user-level task needs one. The tasks were created (next run 23:00) and the exact command each one runs was run by hand, with the right result. The first real 23:00 run on their laptops is the proof.
+- **`git pull` of the clone in Prompt 2 Step 3.** There is no remote in the test; the zip route was tested, not the pull.
+- **The night notes' one-line summaries.** They need Claude signed in; the files are written and say "(no model)" on the PC.
+- **A weekly mirror that is a day late.** The doctor says RED once the last run is more than 8 days old. A laptop that was shut over a weekend may see that line on Monday. It is true (the copy is late) and says so; it is not changed.
 
 ## 5 Nov 2026: v1.2.0, parts A and B merged
 
