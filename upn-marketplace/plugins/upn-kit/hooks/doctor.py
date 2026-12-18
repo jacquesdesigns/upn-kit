@@ -253,9 +253,14 @@ def mirror_log_lines(text, now=None):
             "the schedule, target and /MIR method stay as they are." % (len(bad), bad[-1][1], bad[-1][0])]
 
 
-def check_keyscan_held():
+def check_keyscan_held(root=None):
     held = _lib.DATA / "keyscan-held.txt"
     if held.is_file():
+        # a file that was deleted or moved out since is no longer held: when every listed file is gone the list is stale, so say nothing
+        # (the night save only clears the list on a night it has something else to commit)
+        listed = [ln[2:].split(", line ")[0].split(": ")[0].strip() for ln in held.read_text("utf-8", "replace").splitlines() if ln.startswith("  ") and not ln.startswith("  ...")]
+        if root and listed and not any((Path(root) / f).exists() for f in listed):
+            return []
         return ["AMBER: the night save left out some files because they look as if they hold a secret key or password. The list is in %s. "
                 "Take the key out of each file (keys belong in a password manager), and the next night save includes them and clears that list." % held]
     return []
@@ -363,7 +368,7 @@ def lines():
         except Exception as e:
             out.append("RED: doctor check %s could not run: %s" % (check.__name__, e))
     try:
-        out.extend(check_keyscan_held())
+        out.extend(check_keyscan_held(root))
     except Exception as e:
         out.append("RED: doctor check check_keyscan_held could not run: %s" % e)
     try:

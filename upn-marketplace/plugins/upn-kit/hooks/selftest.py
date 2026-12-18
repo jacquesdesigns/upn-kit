@@ -1193,6 +1193,11 @@ def v13c_cases(tmp, env):
     out = doctor()
     amber = [l for l in out.splitlines() if l.startswith("AMBER") and "secret key" in l]
     case("v13c doctor: files held back by the night save are AMBER", "doctor.py", bool(amber) and str(held) in amber[0], (amber or ["(no amber line)"])[0][:140])
+    (b / "wiki" / "oops.md").write_text("pasted key\n", encoding="utf-8")
+    held.write_text("These files were left out of the night save of x.\n\n  wiki/oops.md, line 1: a key (it starts sk-ant...)\n", encoding="utf-8")
+    case("v13c doctor: a held file that still exists keeps the AMBER line", "doctor.py", "secret key" in doctor(), "amber while the file is there")
+    (b / "wiki" / "oops.md").unlink()
+    case("v13c doctor: every held file deleted or moved away since: the stale list is not shown", "doctor.py", "secret key" not in doctor(), "silent")
     held.unlink()
     case("v13c doctor: no held list, no line", "doctor.py", "secret key" not in doctor(), "silent")
 
