@@ -9,7 +9,8 @@ On startup, resume, clear and compact it:
  - offers a waiting handover note (an "OPEN: next = ..." line in _state/) once, then marks it TAKEN;
  - on compact and resume, hands back this session's own state file;
  - refreshes the brain-search index when it is more than a day old;
- - runs doctor-lite and shows its red lines.
+ - runs doctor-lite and shows its red lines, plus one plain line when there are no NOW.md job files yet (never red); a config.json it
+   cannot read is a red line and is left exactly as it is.
 It adds context only. It cannot fail a session.
 """
 import datetime
@@ -42,6 +43,8 @@ Keep it current as you work: after each decision, finished step or change of pla
 
 
 def housekeeping():
+    if _lib.config_problem():
+        return   # never overwrite a config.json that could not be read: the doctor's RED line says so, and the person's settings survive
     cfg = _lib.load_config()
     cfg["kit_root"] = str(_lib.PLUGIN_ROOT)
     cfg["python_exe"] = sys.executable
@@ -163,14 +166,21 @@ def main():
     red = []
     try:
         red = doctor.lines()
+    except Exception as e:
+        red = ["RED: the kit's health check could not run (%s); tell Louis" % str(e)[:100]]   # a broken doctor is a fault, not silence
+    plain = []
+    try:
+        plain = doctor.notes(root)
     except Exception:
         pass
     if red:
         parts.append("DOCTOR (faults found at start; mention them to the person once, in one line, and do not fix without asking):\n" + "\n".join(red))
+    if plain:
+        parts.append("NOTE (not a fault; say it to the person once, in plain words, only if it helps): " + "; ".join(plain))
 
     out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n\n".join(parts)}}
-    if red:
-        out["systemMessage"] = "\n".join(red[:6])
+    if red or plain:
+        out["systemMessage"] = "\n".join(red[:6] + plain)
     _lib.emit(out)
 
 
