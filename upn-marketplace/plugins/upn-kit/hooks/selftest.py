@@ -487,6 +487,7 @@ def main():
                        capture_output=True, text=True, cwd=str(HERE), env=env)
     case("doctor: reads the real nightly.py list as it stands", "doctor.night_save_rules", r.stdout.strip() == "True", (r.stdout + r.stderr).strip()[:120])
     # ======== end of v1.2.0 part B ========
+    v13b_cases(tmp, brain, home, env, base, job, mem, cfg_main)
 
     fails = [x for x in RESULTS if not x[2]]
     print("\n%d cases, %d passed, %d failed" % (len(RESULTS), len(RESULTS) - len(fails), len(fails)))
@@ -495,6 +496,177 @@ def main():
     else:
         shutil.rmtree(tmp, ignore_errors=True)
     return 1 if fails else 0
+
+
+# ---------------------------------------------------------------- v1.3.0 part B: doctor, proof, memory nudge and night notes (Jeremy's audit of 18 Dec)
+def v13b_cases(tmp, brain, home, env, base, job, mem, cfg_main):
+    h = tmp / "home13"
+    h.mkdir()
+    env13 = dict(env, UPN_KIT_HOME=str(h))
+
+    def cfg_to(d, raw=None):
+        (h / "config.json").write_bytes(raw if raw is not None else json.dumps(d).encode("utf-8"))
+
+    def doctor(e=None, cwd=None):
+        r = subprocess.run([PY, str(HERE / "doctor.py")], capture_output=True, text=True, encoding="utf-8", env=e or env13, cwd=str(cwd or tmp))
+        return r.stdout
+
+    # 1. the installed plugin is older than the kit clone: AMBER with the two update lines
+    inst = tmp / "installed-plugin" / "upn-kit"
+    (inst / ".claude-plugin").mkdir(parents=True)
+    clone = tmp / "fake-clone"
+    (clone / "upn-marketplace" / "plugins" / "upn-kit" / ".claude-plugin").mkdir(parents=True)
+
+    def versions(installed, cloned):
+        (inst / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "upn-kit", "version": installed}), encoding="utf-8")
+        (clone / "upn-marketplace" / "plugins" / "upn-kit" / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "upn-kit", "version": cloned}), encoding="utf-8")
+    cfg13 = dict(cfg_main, kit_clone=str(clone), mirror_task=None)
+    cfg_to(cfg13)
+    envv = dict(env13, CLAUDE_PLUGIN_ROOT=str(inst))
+    versions("1.2.0", "1.3.0")
+    out = doctor(envv)
+    amber = [l for l in out.splitlines() if l.startswith("AMBER") and "installed kit" in l]
+    ok = bool(amber) and "1.2.0" in amber[0] and "1.3.0" in amber[0] and "claude plugin marketplace update upn-marketplace" in amber[0] and "claude plugin update upn-kit@upn-marketplace" in amber[0]
+    case("v13 doctor: installed kit older than the clone is AMBER with both update lines", "doctor.py", ok, (amber or ["(no amber line)"])[0][:150])
+    versions("1.3.0", "1.3.0")
+    out = doctor(envv)
+    case("v13 doctor: same version, no update line", "doctor.py", "installed kit" not in out, "silent on versions" if "installed kit" not in out else out[:100])
+    versions("1.10.0", "1.9.0")
+    out = doctor(envv)
+    case("v13 doctor: 1.10.0 is newer than 1.9.0 (numbers, not text)", "doctor.py", "installed kit" not in out, "silent on versions" if "installed kit" not in out else out[:100])
+    versions("1.2.0", "1.3.0")
+    _, out, _ = run_hook("session_start.py", dict(base, hook_event_name="SessionStart", source="startup", cwd=str(job)), envv)
+    case("v13 session start: the AMBER update line is shown to the person", "session_start.py", "installed kit is 1.2.0" in out and "systemMessage" in out, out[-170:])
+
+    # 1b. the mirror task's last result is a crash code (negative): RED, "the copy crashed"
+    sample = ('"HostName","TaskName","Next Run Time","Status","Logon Mode","Last Run Time","Last Result"\n'
+              '"PC","\\second-brain mirror push","N/A","Ready","Interactive only","%s","%s"\n')
+    recent = time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(time.time() - 86400))
+    probe = "import sys, doctor; print(' | '.join(doctor.mirror_task_lines('second-brain mirror push', sys.stdin.read())) or 'NOLINE')"
+    for res, want in (("-1073741502", True), ("4294967295", True), ("0", False), ("1", False), ("267009", False)):
+        r = subprocess.run([PY, "-c", probe], input=sample % (recent, res), capture_output=True, text=True, cwd=str(HERE), env=env13)
+        line = r.stdout.strip()
+        good = (line.startswith("RED") and "crashed" in line and res in line) if want else (line == "NOLINE")
+        case("v13 doctor: mirror last result %s is %s" % (res, "RED, the copy crashed" if want else "fine"), "doctor.mirror_task_lines", good, (line or r.stderr.strip())[:130])
+
+    # 2. config.json: a BOM is fine; a file that cannot be read is RED, in the doctor and at session start, and is never overwritten
+    cfg_to(None, b"\xef\xbb\xbf" + json.dumps(cfg_main).encode("utf-8"))
+    r = subprocess.run([PY, "-c", "import _lib; print(_lib.load_config().get('brain'))"], capture_output=True, text=True, cwd=str(HERE), env=env13)
+    case("v13 config: a file that starts with a BOM still reads", "_lib.load_config", r.stdout.strip() == str(brain), (r.stdout + r.stderr).strip()[:120])
+    out = doctor()
+    case("v13 config: with a BOM the doctor still sees the brain and memory", "doctor.py", "two indexes" in out and "config.json" not in out, out.strip()[:120].replace("\n", " | "))
+    bad = b'{"brain": "C:\\Users\\x\\second-brain", "memory_dirs": [ "a" ,, ]}'
+    cfg_to(None, bad)
+    out = doctor()
+    reds = [l for l in out.splitlines() if l.startswith("RED") and "config.json" in l and "cannot be read" in l]
+    case("v13 config: a config.json that cannot be read is a RED line", "doctor.py", bool(reds), (reds or ["(silence)"])[0][:150])
+    _, out, _ = run_hook("session_start.py", dict(base, hook_event_name="SessionStart", source="startup", cwd=str(job)), env13)
+    case("v13 config: session start says so, not silence", "session_start.py", "config.json" in out and "cannot be read" in out and "systemMessage" in out, out[-170:])
+    case("v13 config: session start leaves the unreadable file as it was", "session_start.py", (h / "config.json").read_bytes() == bad, (h / "config.json").read_text("utf-8", "replace")[:80])
+
+    # 2b. no NOW.md at all: one plain line, never red; a brain with job files says nothing
+    empty = tmp / "Empty Brain"
+    (empty / "wiki").mkdir(parents=True)
+    (empty / "CLAUDE.md").write_text("# Brain\n", encoding="utf-8")
+    cfg_to(dict(cfg_main, brain=str(empty), kit_clone=None))
+    out = doctor(cwd=empty)
+    line = [l for l in out.splitlines() if "NOW.md" in l and "/job-start" in l]
+    case("v13 doctor: no NOW.md job files is one plain line, never red", "doctor.py", len(line) == 1 and line[0] == "no NOW.md job files yet; /job-start makes one", (line or ["(no line)"])[0])
+    _, out, _ = run_hook("session_start.py", dict(base, hook_event_name="SessionStart", source="startup", cwd=str(empty)), env13)
+    case("v13 session start: the same plain line, not under DOCTOR faults", "session_start.py", "no NOW.md job files yet; /job-start makes one" in out and "RED: no NOW" not in out, out[-170:])
+    cfg_to(cfg_main)
+    out = doctor()
+    case("v13 doctor: a brain with job files does not say it", "doctor.py", "no NOW.md job files" not in out, "silent")
+
+    # 3. memory nudge after a write to a MEMORY.md past about 10,000 bytes
+    m13 = tmp / "m13"
+    m13.mkdir()
+    cfg_to(dict(cfg_main, memory_dirs=[str(m13)]))
+    idx = m13 / "MEMORY.md"
+
+    def wrote(path, sid):
+        return run_hook("voice.py", {"session_id": sid, "cwd": str(brain), "hook_event_name": "PostToolUse", "tool_name": "Edit",
+                                     "tool_input": {"file_path": str(path), "old_string": "a", "new_string": "b"}}, env13)[1]
+    idx.write_text("# Memory\n" + "".join("- [Fact %03d](f%03d.md): a line about something we decided\n" % (i, i) for i in range(60)), encoding="utf-8")
+    out = wrote(idx, "nudge-small")
+    case("v13 memory nudge: a small index is silent", "voice.py", out == "" and idx.stat().st_size < 10000, "%d bytes, %s" % (idx.stat().st_size, out[:60] or "(silent)"))
+    idx.write_text("# Memory\n" + "".join("- [Fact %03d](f%03d.md): a line about something we decided\n" % (i, i) for i in range(200)), encoding="utf-8")
+    out = wrote(idx, "nudge-big")
+    case("v13 memory nudge: past 10,000 bytes, one line to fold into topic files", "voice.py", "additionalContext" in out and "MEMORY INDEX" in out and "topic files" in out and out.count("\n") <= 1, "%d bytes: %s" % (idx.stat().st_size, out[:110]))
+    out = wrote(idx, "nudge-big")
+    case("v13 memory nudge: said once per session unless the index grows", "voice.py", out == "", out[:80] or "(silent)")
+    other = tmp / "elsewhere"
+    other.mkdir()
+    (other / "MEMORY.md").write_text("x" * 12000, encoding="utf-8")
+    out = wrote(other / "MEMORY.md", "nudge-other")
+    case("v13 memory nudge: a MEMORY.md outside the memory folder is left alone", "voice.py", out == "", out[:80] or "(silent)")
+
+    # 4. proof: a done about a page, or a research answer, needs a check or an honest "not checked" line
+    tp13 = tmp / "proof13.jsonl"
+
+    def stop(entries):
+        jl(tp13, entries)
+        return run_hook("proof.py", dict(base, hook_event_name="Stop", transcript_path=str(tp13)), env13)[1]
+    page = job / "01 engine-room" / "working" / "page13.html"
+    out = stop([user("is the site up?"), text("Yes, the page is live and working.")])
+    case("v13 proof: a page said to be live, nothing opened, is sent back", "proof.py", '"decision": "block"' in out and "page" in out, out[:110])
+    out = stop([user("is the site up?"), tool_use("WebFetch", {"url": "https://example.org/"}), text("Yes, the page is live and working.")])
+    case("v13 proof: the same after a fetch is fine", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("is the site up?"), text("The page is live. Not checked: I did not open it.")])
+    case("v13 proof: a page claim with an honest not-checked line is fine", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("is the site up?"), text("I haven't checked whether the page is live yet.")])
+    case("v13 proof: 'I haven't checked' is not a claim", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("what is the fee?"), text("I checked and the fee of 4.2% is confirmed.")])
+    case("v13 proof: a research answer called confirmed, nothing searched, is sent back", "proof.py", '"decision": "block"' in out and "searched" in out, out[:110])
+    out = stop([user("what is the fee?"), tool_use("WebSearch", {"query": "fee"}), text("I checked and the fee of 4.2% is confirmed.")])
+    case("v13 proof: the same after a web search is fine", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("what is the fee?"), text("The fee looks like 4.2%. Not verified: that is from memory.")])
+    case("v13 proof: an honest not-verified line on a research answer is fine", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("make the page"), tool_use("Write", {"file_path": str(page), "content": "x"}), text("Done, the page is saved. Not checked: I have not reopened it.")])
+    case("v13 proof: a change then 'done' with an honest not-checked line is fine", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("make the page"), tool_use("Write", {"file_path": str(page), "content": "x"}), text("Done, the page is saved.")])
+    case("v13 proof: a change then 'done' with no check is still sent back", "proof.py", '"decision": "block"' in out, out[:90])
+    out = stop([user("who said?"), text("James confirmed the fee last week, and Jeremy checked the figures with him.")])
+    case("v13 proof: a person in the notes confirming something is not Claude's claim", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("how?"), text("Here is how a landing page is built and saved, step by step.")])
+    case("v13 proof: talk about how a page is built is not a done", "proof.py", out == "", out[:80] or "(silent)")
+    out = stop([user("hello"), text("The deadline is not confirmed yet, and the page is not done.")])
+    case("v13 proof: negated words are not claims", "proof.py", out == "", out[:80] or "(silent)")
+
+    # 5. night notes: a rule corrected twice or more this week is listed in the job's notes
+    nb = tmp / "Night Brain"
+    nj = nb / "upn" / "projects" / "foo-bar"
+    (nb / "_state").mkdir(parents=True)
+    nj.mkdir(parents=True)
+    (nb / "CLAUDE.md").write_text("# Brain\n", encoding="utf-8")
+    (nj / "NOW.md").write_text("# NOW: foo bar\n\n## next\n- x\n", encoding="utf-8")
+    day = "2026-12-02"
+    (nb / "_state" / ("%s-night001.md" % day)).write_text("# Foo bar fee check\n", encoding="utf-8")
+    rules = {"rules": [
+        {"id": "a", "pattern": "colour grading", "flags": "i", "reason": "never say colour grading, say colour work", "said": "stop saying that", "added": "2026-11-30"},
+        {"id": "b", "pattern": "Colour  grading", "flags": "i", "reason": "never say colour grading, say colour work", "said": "I told you", "added": "2026-12-02"},
+        {"id": "c", "pattern": "single thing", "flags": "i", "reason": "taught once only", "said": "x", "added": "2026-12-02"},
+        {"id": "d", "pattern": "old thing", "flags": "i", "reason": "taught twice long ago", "said": "x", "added": "2026-10-01"},
+        {"id": "e", "pattern": "old thing", "flags": "i", "reason": "taught twice long ago", "said": "x", "added": "2026-10-02"},
+        {"id": "f", "pattern": "dated list", "flags": "i", "reason": "repeated with a dates list", "said": "x", "added": "2026-11-29", "repeats": ["2026-12-01", "2026-12-02"]},
+    ]}
+    nh = tmp / "home13n"
+    nh.mkdir()
+    (nh / "config.json").write_text(json.dumps({"brain": str(nb), "memory_dirs": [], "role": "main"}), encoding="utf-8")
+    (nh / "rules.json").write_text(json.dumps(rules), encoding="utf-8")
+    envn = dict(env, UPN_KIT_HOME=str(nh))
+    subprocess.run([PY, str(HERE / "nightly.py"), "save", day], capture_output=True, text=True, encoding="utf-8", env=envn)
+    now = (nj / "NOW.md").read_text("utf-8")
+    row = [l for l in now.splitlines() if "rules corrected twice or more" in l]
+    ok = len(row) == 1 and "never say colour grading, say colour work (2x)" in row[0] and "repeated with a dates list (3x)" in row[0] and "taught once only" not in row[0] and "taught twice long ago" not in row[0]
+    case("v13 night notes: rules corrected twice or more this week, one line in the job notes", "nightly.py save", ok, (row or ["(no line)"])[0][:150])
+    subprocess.run([PY, str(HERE / "nightly.py"), "save", day], capture_output=True, text=True, encoding="utf-8", env=envn)
+    now2 = (nj / "NOW.md").read_text("utf-8")
+    case("v13 night notes: run twice, still one line", "nightly.py save", now2.count("rules corrected twice or more") == 1 and now2.count("Foo bar fee check") == 1, "%d rules lines" % now2.count("rules corrected twice or more"))
+    (nh / "rules.json").write_text(json.dumps({"rules": rules["rules"][2:5]}), encoding="utf-8")
+    (nj / "NOW.md").write_text("# NOW: foo bar\n\n## next\n- x\n", encoding="utf-8")
+    subprocess.run([PY, str(HERE / "nightly.py"), "save", day], capture_output=True, text=True, encoding="utf-8", env=envn)
+    case("v13 night notes: nothing repeated this week, no rules line", "nightly.py save", "rules corrected" not in (nj / "NOW.md").read_text("utf-8"), "no rules line")
 
 
 # ---------------------------------------------------------------- v1.2.0 part A: gaps 1, 2, 3, 6, 9, 10 of the 5 Nov audit
