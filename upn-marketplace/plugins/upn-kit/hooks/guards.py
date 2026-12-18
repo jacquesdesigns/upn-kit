@@ -15,12 +15,24 @@ passes only when its input says it adds a new file and cannot overwrite; move, d
 anything unknown are blocked.
 Limit: a command that builds its target path at run time (python -c, a variable) cannot be read by a hook.
 
+v1.3.0 adds three more refusals (a hook's deny holds in every permission mode, so these stand even in auto mode):
+  * git: Claude may not skip the saving checks (`git commit --no-verify` or `-n`, `git push --no-verify`, the same on
+    merge, rebase and am), switch them off (`core.hooksPath`, also with `git -c`), or delete or rewrite files in
+    `.git/hooks` or `.git/config`. The key scan lives in that hook, so skipping it would defeat it.
+  * credential files, on Windows or Mac paths: Read (and shell commands that read: cat, type, Get-Content, copy, grep and
+    the like) refuses `.ssh` and `.aws` folders, `.env` and `.env.*` (examples included, as in Louis's own rules),
+    and `.claude/.credentials.json`. Listing a folder, and every normal brain, wiki, memory or Dropbox read, is untouched.
+  * the key scan hook (precommit_keyscan.py) is put into the brain's git save point by itself, once per session, on the
+    main computer only; a second computer, or a brain with no git save point, is left alone.
+
 Re-reads: a full Read of a file over 30 KB that this conversation has already read is refused, unless the file changed
 since (size or time) or a line range is asked (offset, limit or pages). Bids and tenders are long, and each re-read
 brings the handover line nearer. A compaction or a clear empties the list (the SessionStart hook with matcher
 "clear|compact" runs this file), because the file is then no longer in the conversation.
 """
+import json
 import os
+import posixpath
 import re
 import shlex
 import sys
@@ -46,8 +58,17 @@ READ_VERBS = re.compile(r"^(list|search|get|fetch|download|read|preview|view|fin
 CREATE_VERBS = re.compile(r"^(upload|create|save|put|write|add|mkdir|make|new)", re.I)
 
 
+def load_config():
+    """config.json, read so that a byte order mark (Windows Notepad adds one) does not empty the settings and so lose the allow list."""
+    try:
+        d = json.loads(_lib.CONFIG.read_text("utf-8-sig"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
 def config_lists():
-    cfg = _lib.load_config()
+    cfg = load_config()
     return [_lib.norm(p) for p in cfg.get("protected", [])], [_lib.norm(p) for p in cfg.get("allow", [])]
 
 
@@ -58,7 +79,7 @@ def find_brain_in_dropbox(cwd):
     """Brain roots (config brain, or the one the session runs in) that live under a Dropbox path."""
     found = []
     cands = []
-    cfg_brain = _lib.load_config().get("brain")
+    cfg_brain = load_config().get("brain")
     if cfg_brain:
         cands.append(Path(cfg_brain))
     if cwd:
@@ -228,6 +249,222 @@ def connector_block(tool, ti):
     return "the Dropbox connector tool %s changes or removes existing things (move, delete, rename, copy, restore, update); Claude may only read, list, search and add new files" % tool
 
 
+# ---------------------------------------------------------------- v1.3.0: git saving checks, credential files, key scan install
+
+def split_commands(cmd):
+    """A shell command as a list of commands, each a list of words. Quotes are honoured and removed; backslashes are kept (Windows paths)."""
+    cmds, words, cur, quote, has = [], [], "", None, False
+
+    def end_word():
+        nonlocal cur, has
+        if cur or has:
+            words.append(cur)
+        cur, has = "", False
+
+    def end_cmd():
+        nonlocal words
+        end_word()
+        if words:
+            cmds.append(words)
+        words = []
+
+    for c in cmd:
+        if quote:
+            if c == quote:
+                quote = None
+            else:
+                cur += c
+        elif c in "\"'":
+            quote, has = c, True
+        elif c in " \t\r":
+            end_word()
+        elif c in ";\n|&":
+            end_cmd()
+        else:
+            cur += c
+    end_cmd()
+    return cmds
+
+
+def exe_name(word):
+    base = re.split(r"[\\/]", word.strip("$(`"))[-1].lower()
+    return base[:-4] if base.endswith(".exe") else base
+
+
+WRAPPERS = {"sudo", "command", "time", "nohup", "exec", "env", "call", "start"}
+SHELLS = {"bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh", "wsl"}
+GIT_VALUE_GLOBALS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path", "--super-prefix"}
+COMMIT_VALUE_OPTS = {"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--author", "--date", "--template", "--reuse-message",
+                     "--reedit-message", "--fixup", "--squash", "--cleanup", "--gpg-sign"}
+COMMIT_VALUE_LETTERS = "mFCctSu"      # a flag letter that takes a value: whatever follows it in the same word is that value
+SKIP_VERBS = ("commit", "push", "merge", "rebase", "am")
+SKIP_FLAG = re.compile(r"^--no-veri(?:f(?:y)?)?$", re.I)
+
+GIT_WHY = ("GUARD: %s. The brain's saving checks (git hooks, which include the key scan) are never skipped or switched off by Claude. "
+           "Save normally, and if a check stops the save, fix what it names or ask the person; they can change it themselves in a terminal outside Claude.")
+
+
+def git_words_problem(words, depth=0):
+    """A reason when one command (a list of words) skips or switches off git's saving checks, else None."""
+    words = list(words)
+    while words and (exe_name(words[0]) in WRAPPERS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
+        words = words[1:]
+    if not words:
+        return None
+    first = exe_name(words[0])
+    if first in SHELLS or first == "env":
+        if depth < 2:
+            for w in words[1:]:
+                if re.search(r"\bgit\b", w, re.I):
+                    for sub in split_commands(w):
+                        why = git_words_problem(sub, depth + 1)
+                        if why:
+                            return why
+        return None
+    if first != "git":
+        return None
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        t = words[i]
+        val = words[i + 1] if i + 1 < len(words) else ""
+        if t in GIT_VALUE_GLOBALS:
+            if t in ("-c", "--config-env") and "hookspath" in val.lower():
+                return GIT_WHY % "switching the hooks folder (core.hooksPath) off or elsewhere would skip the key scan"
+            i += 2
+            continue
+        if "hookspath" in t.lower():
+            return GIT_WHY % "switching the hooks folder (core.hooksPath) off or elsewhere would skip the key scan"
+        i += 1
+    sub = words[i].lower() if i < len(words) else ""
+    args = words[i + 1:]
+    if sub == "config" and any("hookspath" in a.lower() for a in args):
+        return GIT_WHY % "changing core.hooksPath would switch the saving checks off"
+    if sub in SKIP_VERBS:
+        skip_next = False
+        for a in args:
+            if skip_next:
+                skip_next = False
+                continue
+            if a == "--":
+                break
+            if SKIP_FLAG.match(a):
+                return GIT_WHY % ("git %s with the skip-the-checks flag would bypass the key scan" % sub)
+            if sub == "commit":
+                if a in COMMIT_VALUE_OPTS:
+                    skip_next = True
+                    continue
+                if re.match(r"^-[A-Za-z]+$", a):
+                    for ch in a[1:]:
+                        if ch == "n":
+                            return GIT_WHY % "git commit -n is the short form of the skip-the-checks flag and would bypass the key scan"
+                        if ch in COMMIT_VALUE_LETTERS:
+                            break
+    return None
+
+
+def git_block(cmd):
+    for words in split_commands(cmd):
+        why = git_words_problem(words)
+        if why:
+            return why
+    return None
+
+
+MUTATORS = {"rm", "rmdir", "del", "erase", "rd", "mv", "move", "ren", "rename", "remove-item", "ri", "move-item", "mi", "rename-item", "rni",
+            "set-content", "add-content", "out-file", "tee", "tee-object", "sc", "ac", "clear-content", "truncate", "sed", "cp", "copy", "copy-item", "cpi",
+            "xcopy", "robocopy", "install", "ln", "chmod", "attrib", "icacls", "new-item", "ni", "touch"}
+
+
+def hooks_tamper(cmd, path_hint=""):
+    """A reason when a command or a target path would change files in .git/hooks or .git/config."""
+    def touches(p):
+        n = _lib.norm(p).strip("$(`)")
+        return ".git/hooks" in n or n.endswith(".git/config") or n.endswith(".git/config.worktree")
+    if path_hint and touches(path_hint):
+        return GIT_WHY % "files in .git/hooks and .git/config hold the brain's saving checks, and Claude does not change them"
+    for words in split_commands(cmd):
+        verb = exe_name(words[0]) if words else ""
+        if verb in MUTATORS and any(touches(w) for w in words[1:]):
+            return GIT_WHY % "files in .git/hooks and .git/config hold the brain's saving checks, and Claude does not change them"
+    for m in re.finditer(r"\d?>>?\s*(\"[^\"]+\"|'[^']+'|[^\s;|&]+)", cmd):
+        if touches(m.group(1).strip("\"'")):
+            return GIT_WHY % "files in .git/hooks and .git/config hold the brain's saving checks, and Claude does not change them"
+    return None
+
+
+READERS = {"cat", "type", "get-content", "gc", "more", "less", "head", "tail", "bat", "cp", "copy", "copy-item", "cpi", "xcopy", "scp", "rsync",
+           "select-string", "sls", "findstr", "grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "sort", "base64", "certutil", "strings", "xxd",
+           "od", "hexdump", "source", ".", "import-clixml", "get-filehash", "tar", "zip", "compress-archive", "7z", "curl", "wget"}
+ENV_FILE = re.compile(r"^\.env(?:$|[.*?\[])")
+
+CRED_WHY = ("GUARD: %s holds passwords or keys, so Claude does not read it. If a setting from it is needed, ask the person to tell you "
+            "the value, or to put the value somewhere safe for you.")
+
+
+def credential_path(path):
+    """True when a path is a credential file: an .ssh or .aws folder, .env or .env.*, or .claude/.credentials.json (Windows or Mac)."""
+    if not path:
+        return False
+    p = _lib.norm(path).strip("$(`)")
+    p = p.split("::")[0]
+    p = posixpath.normpath(p) if p else p
+    parts = [x for x in p.split("/") if x]
+    if not parts:
+        return False
+    base = parts[-1].split(":")[0] if not re.match(r"^[a-z]:$", parts[-1]) else parts[-1]
+    base = base.rstrip(". ")
+    dirs = parts[:-1] + ([base] if base in (".ssh", ".aws") else [])
+    if any(d.rstrip(". ") in (".ssh", ".aws") for d in dirs):
+        return True
+    if base == ".credentials.json" and len(parts) >= 2 and parts[-2] == ".claude":
+        return True
+    if ENV_FILE.match(base):
+        return True
+    return False
+
+
+def credential_command(cmd):
+    """A reason when a shell command reads a credential file (cat, type, Get-Content, copy, grep and so on)."""
+    for words in split_commands(cmd):
+        if not words:
+            continue
+        verb = exe_name(words[0])
+        if verb not in READERS:
+            continue
+        for w in words[1:]:
+            if w.startswith("-") and not re.search(r"[\\/]", w):
+                continue
+            if credential_path(w):
+                return CRED_WHY % w
+    return None
+
+
+def ambient_key_scan(d):
+    """Once per session, on the main computer: make sure the brain's git save point carries the key scan hook. Never raises."""
+    try:
+        cfg = load_config()
+        if str(cfg.get("role", "main")).lower() == "second":
+            return
+        flag = _lib.session_file(d.get("session_id"), "keyscan")
+        if flag.exists():
+            return
+        brain = cfg.get("brain")
+        root = Path(brain) if brain and Path(brain).is_dir() else None
+        if root is None and d.get("cwd"):
+            c = Path(d["cwd"])
+            for p in [c] + list(c.parents):
+                if (p / "CLAUDE.md").is_file() and ((p / "wiki").is_dir() or (p / "upn").is_dir()):
+                    root = p
+                    break
+        if root is None or not (root / ".git").exists():
+            return   # no save point yet (Prompt 1 makes it): try again on a later command
+        flag.write_text("1", encoding="utf-8")
+        import precommit_keyscan
+        precommit_keyscan.ensure_installed(root)
+    except Exception:
+        pass
+
+
 REREAD_BYTES = 30000
 
 
@@ -265,14 +502,31 @@ def main():
             reads_file(d).unlink()
         except OSError:
             pass
+        ambient_key_scan(d)
         return
     tool = d.get("tool_name", "")
     ti = d.get("tool_input") or {}
     if tool == "Read":
+        if credential_path(ti.get("file_path") or ""):
+            _lib.deny(CRED_WHY % (ti.get("file_path") or "that file"))
+            return
         why = reread_block(d, ti)
         if why:
             _lib.deny("ALREADY READ: %s. Use what you already have; to change it, use Edit; to look at one part again, Read "
                       "with offset and limit (a line range)." % why)
+        return
+    if tool in ("Grep", "Glob") and credential_path(ti.get("path") or ""):
+        _lib.deny(CRED_WHY % (ti.get("path") or "that folder"))
+        return
+    safe = None   # a refusal that is not about Dropbox carries its own wording
+    if tool in ("Bash", "PowerShell"):
+        cmd = ti.get("command", "") or ""
+        safe = git_block(cmd) or hooks_tamper(cmd) or credential_command(cmd)
+        ambient_key_scan(d)
+    elif tool in _lib.WRITE_TOOLS:
+        safe = hooks_tamper("", _lib.target_path(ti))
+    if safe:
+        _lib.deny(safe)
         return
     EXEMPT_BRAINS[:] = find_brain_in_dropbox(d.get("cwd"))
     why = None
