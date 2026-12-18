@@ -493,6 +493,10 @@ def main():
     v13a_cases(tmp, env)
     # ======== end of v1.3.0 part A ========
 
+    # ======== v1.3.0 part C: mirror log, held-file warning, repeats, search guard ========
+    v13c_cases(tmp, env)
+    # ======== end of v1.3.0 part C ========
+
     fails = [x for x in RESULTS if not x[2]]
     print("\n%d cases, %d passed, %d failed" % (len(RESULTS), len(RESULTS) - len(fails), len(fails)))
     if keep:
@@ -1065,6 +1069,9 @@ def v13a_cases(tmp, env):
     r = subprocess.run([PY, str(HERE / "nightly.py"), "save", "2026-12-19"], capture_output=True, text=True, encoding="utf-8", env=env_n)
     case("v13 night save: a night with only a key file ends quietly, no crash", "nightly.py save", r.returncode == 0 and "Traceback" not in r.stderr, (r.stdout + r.stderr).strip()[:110].replace("\n", " "))
     (brain_n / "wiki" / "only.md").unlink()
+    (brain_n / "wiki" / "clean.md").write_text("# Clean\nNothing secret here.\n", encoding="utf-8")
+    subprocess.run([PY, str(HERE / "nightly.py"), "save", "2026-12-20"], capture_output=True, text=True, encoding="utf-8", env=env_n)
+    case("v13c night save: a night with nothing held clears the held list", "keyscan-held.txt", not (home_n / "keyscan-held.txt").exists(), "list gone" if not (home_n / "keyscan-held.txt").exists() else "list still there")
     # a person's own commit (not the night save) with a key is refused, not quietly trimmed
     (brain_n / "wiki" / "mine.md").write_text("key sk-ant-api03-" + fake_secret(60, "v") + "\n", encoding="utf-8")
     g("-C", str(brain_n), "add", "wiki/mine.md")
@@ -1125,6 +1132,89 @@ def v13a_cases(tmp, env):
     (bad_home / "config.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"brain": str(brain_a), "role": "second", "allow": [str(mirror)]}).encode())
     _, out, _ = run_hook("guards.py", {"session_id": "amb3", "cwd": str(brain_a), "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": str(mirror / "index.md"), "content": "x"}}, dict(env, UPN_KIT_HOME=str(bad_home)))
     case("v13 guards: a config.json with a byte order mark still keeps its allow list", "guards.py", '"permissionDecision": "deny"' not in out, out[:90] or "(allowed)")
+
+
+def v13c_cases(tmp, env):
+    import datetime
+    today = datetime.date.today()
+    h = tmp / "home13c"
+    b = tmp / "v13c brain"
+    for d in (h, b / "wiki"):
+        d.mkdir(parents=True, exist_ok=True)
+    (b / "CLAUDE.md").write_text("# Brain\n", encoding="utf-8")
+    (b / "wiki" / "index.md").write_text("# Index\n", encoding="utf-8")
+    env13 = dict(env, UPN_KIT_HOME=str(h))
+    log = tmp / "mirror-test.log"
+
+    def doctor():
+        r = subprocess.run([PY, str(HERE / "doctor.py")], capture_output=True, text=True, encoding="utf-8", env=env13, cwd=str(tmp))
+        return r.stdout
+
+    def cfg(**kw):
+        (h / "config.json").write_text(json.dumps(dict({"brain": str(b), "role": "main", "memory_dirs": [], "mirror_log": str(log)}, **kw)), encoding="utf-8")
+
+    cfg()
+    d1 = today.isoformat()
+    log.write_text("%s 20:00:01 start\n%s 20:00:09 OK: robocopy exit code 1\n%s 20:32:00 OK: robocopy exit code -1073741205\n" % (d1, d1, d1), encoding="utf-8")
+    out = doctor()
+    red = [l for l in out.splitlines() if l.startswith("RED") and "mirror's own log" in l]
+    case("v13c doctor: a robocopy crash logged as OK is RED", "doctor.py", bool(red) and "-1073741205" in red[0], (red or ["(no red line)"])[0][:150])
+    log.write_text("%s 20:00:09 OK: robocopy exit code 1\n%s 20:00:10 OK: robocopy exit code 3\n%s 20:01:00 FAILED: robocopy exit code 16\n" % (d1, d1, d1), encoding="utf-8")
+    case("v13c doctor: ordinary robocopy codes and a logged failure are not flagged", "doctor.py", "mirror's own log" not in doctor(), "silent")
+    old = (today - datetime.timedelta(days=40)).isoformat()
+    log.write_text("%s 11:20:00 OK: robocopy exit code -1073741502\n%s 20:00:00 OK: robocopy exit code 1\n" % (old, d1), encoding="utf-8")
+    case("v13c doctor: a crash from 40 days ago, followed by good runs, is not flagged", "doctor.py", "mirror's own log" not in doctor(), "silent")
+    log.write_bytes(("%s 20:32:00 OK: robocopy exit code -1073741502\r\n" % d1).encode("utf-16"))
+    case("v13c doctor: the mirror log is read even when PowerShell wrote it as UTF-16", "doctor.py", "mirror's own log" in doctor(), "red line found in a UTF-16 log" if "mirror's own log" in doctor() else "missed")
+    log.write_text("12/12/%d 11:20:00 OK: robocopy exit code -1\n" % today.year, encoding="utf-8")
+    case("v13c doctor: a day-first date (an old one) in the log is read, not crashed on", "doctor.py", "could not run" not in doctor(), "no doctor error")
+    log.unlink()
+    case("v13c doctor: a mirror_log that is not there yet is skipped quietly", "doctor.py", "mirror's own log" not in doctor() and "could not run" not in doctor(), "silent")
+
+    # the held-files list from the night save
+    held = h / "keyscan-held.txt"
+    held.write_text("These files were left out\n\nwiki/oops.md\n", encoding="utf-8")
+    out = doctor()
+    amber = [l for l in out.splitlines() if l.startswith("AMBER") and "secret key" in l]
+    case("v13c doctor: files held back by the night save are AMBER", "doctor.py", bool(amber) and str(held) in amber[0], (amber or ["(no amber line)"])[0][:140])
+    held.unlink()
+    case("v13c doctor: no held list, no line", "doctor.py", "secret key" not in doctor(), "silent")
+
+    # hooks.json: the guard watches searches too
+    hj = json.loads((HERE / "hooks.json").read_text("utf-8"))
+    guard = [e for e in hj["hooks"]["PreToolUse"] if any("guards.py" in x.get("command", "") for x in e["hooks"])][0]
+    toks = guard["matcher"].split("|")
+    case("v13c hooks.json: the guard matcher covers Grep and Glob", "hooks.json", "Grep" in toks and "Glob" in toks and "Read" in toks, guard["matcher"][:90])
+    brain_h = tmp / "v13c guard brain"
+    brain_h.mkdir(exist_ok=True)
+    (brain_h / "CLAUDE.md").write_text("# B\n", encoding="utf-8")
+    cred = str(Path.home() / ".ssh")
+    _, out, _ = run_hook("guards.py", {"session_id": "v13c-g", "cwd": str(brain_h), "hook_event_name": "PreToolUse", "tool_name": "Grep", "tool_input": {"pattern": "key", "path": cred}}, env13)
+    case("v13c guard: a Grep in the .ssh folder is refused", "guards.py", '"permissionDecision": "deny"' in out, out[:90] or "(allowed)")
+
+    # catch: a rule already saved gets today's date in "repeats"
+    rules = h / "rules.json"
+    rules.write_text(json.dumps({"rules": [{"id": "cg", "pattern": "colour grading", "flags": "i", "reason": "say colour work, not colour grading", "said": "stop", "added": "2026-12-01"}]}), encoding="utf-8")
+    sid = "v13c-catch"
+    ep = {"session_id": sid, "cwd": str(b), "hook_event_name": "UserPromptSubmit", "prompt": "I told you, never say Colour Grading in a bid"}
+    _, out, _ = run_hook("catch.py", ep, env13)
+    got = json.loads(rules.read_text("utf-8"))["rules"][0]
+    case("v13c catch: a correction of a saved rule adds today's date to its repeats", "catch.py", got.get("repeats") == [d1] and "already saved" in out, str(got.get("repeats")) + " | " + out[:70])
+    _, out2, _ = run_hook("catch.py", dict(ep, hook_event_name="PreToolUse", tool_name="Edit", tool_input={"file_path": str(b / "wiki" / "index.md"), "old_string": "a", "new_string": "b"}), env13)
+    case("v13c catch: a repeat does not block the next edit (the rule is already there)", "catch.py", '"deny"' not in out2, out2[:80] or "(edit allowed)")
+    run_hook("catch.py", dict(ep, prompt="I told you again, no colour grading"), env13)
+    got = json.loads(rules.read_text("utf-8"))["rules"][0]
+    case("v13c catch: corrected a second time, a second date, rule not duplicated", "catch.py", got.get("repeats") == [d1, d1] and len(json.loads(rules.read_text("utf-8"))["rules"]) == 1, str(got.get("repeats")))
+    _, out3, _ = run_hook("catch.py", dict(ep, session_id="v13c-new", prompt="I told you, stop using the word synergy"), env13)
+    got = json.loads(rules.read_text("utf-8"))["rules"][0]
+    case("v13c catch: a new correction (no rule matches) is the old behaviour, no date added", "catch.py", "turn this into a rule" in out3 and got.get("repeats") == [d1, d1], out3[:80])
+    rules.write_text("{ not json", encoding="utf-8")
+    run_hook("catch.py", dict(ep, session_id="v13c-bad"), env13)
+    case("v13c catch: a rules.json that is not JSON is left exactly as it is", "catch.py", rules.read_text("utf-8") == "{ not json", "unchanged")
+    # the night notes count those dates
+    rules.write_text(json.dumps({"rules": [{"id": "cg", "pattern": "colour grading", "flags": "i", "reason": "say colour work, not colour grading", "said": "stop", "added": d1, "repeats": [d1]}]}), encoding="utf-8")
+    r = subprocess.run([PY, "-c", "import nightly; print(nightly.repeated_rules('%s'))" % d1], capture_output=True, text=True, cwd=str(HERE), env=env13)
+    case("v13c night notes: a rule with a repeat date today is listed as taught twice", "nightly.repeated_rules", "(2" in r.stdout or ", 2)" in r.stdout, r.stdout.strip()[:100])
 
 
 if __name__ == "__main__":

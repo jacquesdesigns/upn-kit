@@ -10,7 +10,9 @@ negative (RED); and, as a plain line that is never red, no NOW.md job files at a
 tooling files (scripts, settings) that tonight's night save will not commit (RED; the types are read from nightly.py's
 own TEXT list, so the two cannot drift apart).
 The mirror checks need config.json keys "mirror_task" (Windows scheduled task name) and "mirror_script" (path of its script);
-without them those two checks are skipped, not guessed.
+without them those two checks are skipped, not guessed. A third, "mirror_log" (path of the log the mirror script writes), lets the doctor
+catch a mirror script that calls a robocopy crash (a negative exit code) OK: RED. And keyscan-held.txt in the kit folder (files the
+night save held back because they look like they hold a key): AMBER while it exists.
 """
 import ast
 import os
@@ -195,6 +197,58 @@ def mirror_task_lines(task, csv_text):
     return out
 
 
+MIRROR_LOG_DAYS = 14
+MIRROR_LOG_TAIL = 400
+# "OK: robocopy exit code -1073741502": a script that only treats codes of 8 and over as failures logs a crash as a success
+CRASH_LINE = re.compile(r"\bOK\b[^\n]*?exit(?:\s*code)?\D{0,6}(-\d{1,10})", re.I)
+LOG_DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})|(\d{2})[/.](\d{2})[/.](\d{4})")
+
+
+def read_log(path):
+    """A log's text. Windows PowerShell writes UTF-16 by default, so a byte order mark for it is honoured; anything else is UTF-8."""
+    raw = Path(path).read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", "replace")
+    return raw.decode("utf-8-sig", "replace")
+
+
+def mirror_log_lines(text, now=None):
+    """RED lines for a mirror log that records a robocopy crash (negative exit code) as OK. Only the last MIRROR_LOG_TAIL lines are read; a line
+    with a date older than MIRROR_LOG_DAYS days is ignored, a line with no readable date counts."""
+    import datetime
+    now = now or time.time()
+    bad = []
+    for ln in text.splitlines()[-MIRROR_LOG_TAIL:]:
+        m = CRASH_LINE.search(ln)
+        if not m:
+            continue
+        d = LOG_DATE.search(ln)
+        if d:
+            try:
+                if d.group(1):
+                    when = datetime.date(int(d.group(1)), int(d.group(2)), int(d.group(3)))
+                else:
+                    when = datetime.date(int(d.group(6)), int(d.group(5)), int(d.group(4)))
+                if now - time.mktime(when.timetuple()) > MIRROR_LOG_DAYS * 86400:
+                    continue
+            except ValueError:
+                pass
+        bad.append((ln.strip()[:110], m.group(1)))
+    if not bad:
+        return []
+    return ["RED: the Dropbox mirror's own log calls %d robocopy crash(es) OK (negative exit code %s, e.g. \"%s\"). A crash is not a copy, so the Dropbox "
+            "copy was not updated on those runs. Ask Claude to change the mirror script so a negative exit code is logged as a failure; "
+            "the schedule, target and /MIR method stay as they are." % (len(bad), bad[-1][1], bad[-1][0])]
+
+
+def check_keyscan_held():
+    held = _lib.DATA / "keyscan-held.txt"
+    if held.is_file():
+        return ["AMBER: the night save left out some files because they look as if they hold a secret key or password. The list is in %s. "
+                "Take the key out of each file (keys belong in a password manager), and the next night save includes them and clears that list." % held]
+    return []
+
+
 def lines():
     out = []
     problem = _lib.config_problem()
@@ -285,11 +339,21 @@ def lines():
         t = Path(script).read_text("utf-8", "replace").lower().replace("/", "\\")
         if ".claude\\projects" not in t and not any(str(m).lower().replace("/", "\\") in t for m in mems):
             out.append("RED: the memory folder is not in the mirror script %s" % script)
+    mlog = cfg.get("mirror_log") if _lib.role() == "main" else None
+    if mlog and Path(mlog).is_file():
+        try:
+            out.extend(mirror_log_lines(read_log(mlog)))
+        except OSError:
+            pass
     for check in (check_untracked_tooling, check_now_sizes):
         try:
             out.extend(check(root))
         except Exception as e:
             out.append("RED: doctor check %s could not run: %s" % (check.__name__, e))
+    try:
+        out.extend(check_keyscan_held())
+    except Exception as e:
+        out.append("RED: doctor check check_keyscan_held could not run: %s" % e)
     try:
         out.extend(check_plugin_version(cfg))
     except Exception as e:

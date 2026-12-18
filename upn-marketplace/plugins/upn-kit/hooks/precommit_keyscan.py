@@ -195,6 +195,11 @@ def hook():
         log("scan timed out, save allowed")
         return 0
     if not findings:
+        if is_night_save():
+            try:
+                (DATA / "keyscan-held.txt").unlink()   # a night with nothing held clears last night's list
+            except OSError:
+                pass
         return 0
     paths = []
     for f in findings:

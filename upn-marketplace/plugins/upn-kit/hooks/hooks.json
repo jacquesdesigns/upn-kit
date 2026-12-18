@@ -44,7 +44,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*[Dd]ropbox.*",
+        "matcher": "Read|Grep|Glob|Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|mcp__.*[Dd]ropbox.*",
         "hooks": [
           {
             "type": "command",

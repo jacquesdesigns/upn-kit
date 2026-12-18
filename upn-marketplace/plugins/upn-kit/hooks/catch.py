@@ -5,6 +5,8 @@ and tells Claude to save it first: as a rule in ~/.claude/upn-kit/rules.json whe
 spelling, a phrase), or as ONE dated line in the memory index otherwise. Until that is done, PreToolUse blocks other edits.
 Only the person's own typed words count; machine messages (_lib.MACHINE) do not.
 """
+import datetime
+import json
 import re
 import sys
 import time
@@ -45,9 +47,51 @@ def is_lesson_write(path):
     return bool(re.search(r"/\.claude/projects/[^/]+/memory/", p + "/"))
 
 
+def repeat_rule(text):
+    """If a rule already saved in rules.json matches the words of this correction, add today's date to its "repeats" list and
+    return the rule. The night notes count those dates (nightly.repeated_rules), so a rule taught twice in a week is named
+    there. Nothing is changed if rules.json is missing, is not valid JSON, or no rule matches."""
+    path = _lib.DATA / "rules.json"
+    try:
+        data = json.loads(path.read_text("utf-8-sig"))
+    except Exception:
+        return None
+    rules = data.get("rules") if isinstance(data, dict) else None
+    if not isinstance(rules, list):
+        return None
+    for r in rules:
+        if not isinstance(r, dict) or not r.get("pattern"):
+            continue
+        fl = 0
+        for ch, bit in (("i", re.I), ("m", re.M), ("s", re.S)):
+            if ch in str(r.get("flags") or ""):
+                fl |= bit
+        try:
+            hit = re.search(str(r["pattern"]), text, fl)
+        except re.error:
+            continue
+        if hit:
+            if not isinstance(r.get("repeats"), list):
+                r["repeats"] = []
+            r["repeats"].append(datetime.date.today().isoformat())
+            try:
+                path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            except OSError:
+                return None
+            return r
+    return None
+
+
 def prompt_main(d):
     text = d.get("prompt", "") or ""
     if is_agent_handback(text) or not is_correction(text):
+        return
+    again = repeat_rule(text)
+    if again:
+        _lib.context_for("UserPromptSubmit",
+            "CATCH: the person is correcting you, and this rule is already saved (\"%s\"). Today's date is now noted against it, so the night notes can say "
+            "it was taught twice. Do not add a second copy. Tell the person in one line that you already had this rule and it slipped; if its pattern "
+            "missed what they objected to, widen that pattern in %s." % (str(again.get("reason") or again.get("pattern"))[:120], _lib.DATA / "rules.json"))
         return
     _lib.dump_json(_lib.session_file(d.get("session_id"), "catch"), {"t": time.time(), "text": text[:200]})
     rules = _lib.DATA / "rules.json"
