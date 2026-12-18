@@ -51,11 +51,23 @@ def run(fn):
 
 
 def load_config():
+    """config.json as a dict. utf-8-sig, so a byte order mark (Notepad and PowerShell 5 add one) does not empty the settings."""
     try:
-        d = json.loads(CONFIG.read_text("utf-8"))
+        d = json.loads(CONFIG.read_text("utf-8-sig"))
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
+
+
+def config_problem():
+    """None when config.json is missing (a fresh install) or reads fine; otherwise one plain sentence saying why it cannot be read."""
+    if not CONFIG.is_file():
+        return None
+    try:
+        d = json.loads(CONFIG.read_text("utf-8-sig"))
+    except (OSError, ValueError) as e:
+        return "%s: %s" % (type(e).__name__, str(e)[:100])
+    return None if isinstance(d, dict) else "it is not a JSON object (a list or a single value)"
 
 
 def save_config(cfg):
@@ -119,7 +131,7 @@ def session_file(sid, name):
 
 def load_json(path, default):
     try:
-        return json.loads(Path(path).read_text("utf-8"))
+        return json.loads(Path(path).read_text("utf-8-sig"))
     except Exception:
         return default
 

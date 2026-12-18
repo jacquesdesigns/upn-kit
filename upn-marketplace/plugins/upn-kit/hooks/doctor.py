@@ -4,7 +4,9 @@ Run by the session-start hook (its lines are shown to the person and given to Cl
   python doctor.py
 Checks: MEMORY.md index size; a second competing MEMORY.md at the brain root; memory files pointing at paths that no longer
 exist; em dashes in wiki pages changed this week; the Dropbox mirror ran this week; the memory folder is in the mirror.
-Also: a job's NOW.md with more than about 40 hand-written lines above its machine sections (AMBER, a warning); new
+Also: config.json that cannot be read (RED; the kit would otherwise run on defaults and say nothing); an installed plugin older
+than the kit clone next to it (AMBER, with the two update lines); a mirror task whose last result is a crash code, which is
+negative (RED); and, as a plain line that is never red, no NOW.md job files at all (notes()). A job's NOW.md with more than about 40 hand-written lines above its machine sections (AMBER, a warning); new
 tooling files (scripts, settings) that tonight's night save will not commit (RED; the types are read from nightly.py's
 own TEXT list, so the two cannot drift apart).
 The mirror checks need config.json keys "mirror_task" (Windows scheduled task name) and "mirror_script" (path of its script);
@@ -33,6 +35,55 @@ NIGHTLY = Path(__file__).resolve().parent / "nightly.py"
 TOOLING = {".ps1", ".psm1", ".bat", ".cmd", ".vbs", ".sh", ".py", ".js", ".mjs", ".cjs", ".ts", ".css", ".json", ".jsonl",
            ".yml", ".yaml", ".toml", ".ini", ".cfg", ".xml", ".svg", ".reg"}
 UNTRACKED_SHOWN = 4
+NO_JOBS_NOTE = "no NOW.md job files yet; /job-start makes one"
+UPDATE_LINES = 'claude plugin marketplace update upn-marketplace   then   claude plugin update upn-kit@upn-marketplace'
+
+
+def version_tuple(v):
+    """'1.3.0' -> (1, 3, 0); anything that is not digits and dots reads as None, so an odd value never raises a false alarm."""
+    m = re.match(r"^\s*v?(\d+(?:\.\d+){0,3})\s*$", str(v or ""))
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def plugin_version(root):
+    d = _lib.load_json(Path(root) / ".claude-plugin" / "plugin.json", {})
+    return d.get("version") if isinstance(d, dict) else None
+
+
+def clone_plugin_root(cfg):
+    """The kit clone's plugin folder: config.json kit_clone (the clone's top folder), else ~/upn-kit. None when it is not there."""
+    top = Path(cfg.get("kit_clone") or (Path.home() / "upn-kit"))
+    p = top / "upn-marketplace" / "plugins" / "upn-kit"
+    return p if (p / ".claude-plugin" / "plugin.json").is_file() else None
+
+
+def check_plugin_version(cfg):
+    """AMBER when the running plugin is older than the kit clone beside it: the clone was pulled, the plugin never updated."""
+    clone = clone_plugin_root(cfg)
+    if not clone:
+        return []
+    have, new = plugin_version(_lib.PLUGIN_ROOT), plugin_version(clone)
+    if version_tuple(have) is None or version_tuple(new) is None or version_tuple(have) >= version_tuple(new):
+        return []
+    return ["AMBER: the installed kit is %s but the kit copy on this computer is %s. To update, type these two lines in a terminal "
+            "(or ask Claude to run them), then start a new conversation: %s" % (have, new, UPDATE_LINES)]
+
+
+def crashed(res):
+    """A scheduled task's Last Result that is a crash, not a copy outcome: negative, or the same number read unsigned (>= 2**31)."""
+    return isinstance(res, int) and (res < 0 or res >= 2 ** 31)
+
+
+def notes(root=None):
+    """Plain lines that are information, not faults (never red): shown beside the doctor's lines, not counted as faults."""
+    import nightly
+    root = root or _lib.brain_root()
+    try:
+        if not nightly.find_now_files(root, limit=1):
+            return [NO_JOBS_NOTE]
+    except Exception:
+        pass
+    return []
 
 
 def night_save_rules(path=NIGHTLY):
@@ -130,8 +181,26 @@ def parse_task_csv(text):
     return ts, res
 
 
+def mirror_task_lines(task, csv_text):
+    """The doctor lines for the mirror task, from `schtasks /query /v /fo csv` text (kept apart from schtasks so it can be tested anywhere)."""
+    out = []
+    ts, res = parse_task_csv(csv_text)
+    if crashed(res):
+        out.append("RED: the Dropbox mirror task '%s' crashed: its last result was %s, a crash code, so the copy crashed and "
+                   "did not finish. Look at the mirror log; the Dropbox copy may be out of date" % (task, res))
+    elif ts is None or time.time() - ts > 8 * 86400:
+        out.append("RED: the Dropbox mirror task '%s' has not run in the last 8 days" % task)
+    elif res not in TASK_OK:
+        out.append("RED: the Dropbox mirror task '%s' last result was %s (0 is clean; robocopy 1 to 7 are also fine)" % (task, res))
+    return out
+
+
 def lines():
     out = []
+    problem = _lib.config_problem()
+    if problem:
+        out.append("RED: %s cannot be read (%s), so the kit is running on defaults and ignoring your brain, memory and mirror settings. "
+                   "Do not delete it: ask Claude to repair the JSON (a stray comma or quote is the usual cause)." % (_lib.CONFIG, problem))
     root = _lib.brain_root()
     cfg = _lib.load_config()
     mems = _lib.memory_dirs()
@@ -208,11 +277,7 @@ def lines():
                                capture_output=True, text=True, errors="replace", timeout=15)
             if r.returncode != 0:
                 raise RuntimeError(r.stderr.strip())
-            ts, res = parse_task_csv(r.stdout)
-            if ts is None or time.time() - ts > 8 * 86400:
-                out.append("RED: the Dropbox mirror task '%s' has not run in the last 8 days" % task)
-            elif res not in TASK_OK:
-                out.append("RED: the Dropbox mirror task '%s' last result was %s (0 is clean; robocopy 1 to 7 are also fine)" % (task, res))
+            out.extend(mirror_task_lines(task, r.stdout))
         except Exception:
             out.append("RED: could not read the Dropbox mirror task '%s'" % task)
     script = cfg.get("mirror_script") if _lib.role() == "main" else None
@@ -225,6 +290,10 @@ def lines():
             out.extend(check(root))
         except Exception as e:
             out.append("RED: doctor check %s could not run: %s" % (check.__name__, e))
+    try:
+        out.extend(check_plugin_version(cfg))
+    except Exception as e:
+        out.append("RED: doctor check check_plugin_version could not run: %s" % e)
     return out
 
 
@@ -235,6 +304,11 @@ def main():
             print(l)
     except BaseException as e:
         print("RED: doctor could not run: %s" % e)
+    try:
+        for l in notes():
+            print(l)
+    except BaseException:
+        pass
     sys.exit(0)
 
 

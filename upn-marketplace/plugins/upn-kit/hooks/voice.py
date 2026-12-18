@@ -1,5 +1,8 @@
 """PostToolUse voice check: no em dashes, no double dashes, British spelling, fixed straight after each write.
 
+It also carries the memory nudge (no new hook event): after a write to a MEMORY.md index that is past about 10,000 bytes, one line
+tells Claude to fold lines into topic files. Said again only when the index has grown by 1,000 bytes since the last time.
+
 Looks only at the text just written (Write content, Edit new_string) in prose files (.md .txt .html .htm).
 Code blocks, inline code, URLs and quoted strings are left alone. Extra rules the person has taught live in
 ~/.claude/upn-kit/rules.json (see the catch hook). On a hit it tells Claude to fix the file now, before anything else.
@@ -66,6 +69,32 @@ def check(text, html=False):
     return out
 
 
+MEMORY_NUDGE_BYTES = 10000
+MEMORY_NUDGE_REGROWTH = 1000
+
+
+def memory_nudge(d, path):
+    """The one nudge line when a write has left a MEMORY.md index past about 10,000 bytes; None otherwise."""
+    if Path(path).name != "MEMORY.md":
+        return None
+    p = _lib.norm(path)
+    if not (re.search(r"/\.claude/projects/[^/]+/memory/MEMORY\.md$", p) or any(p == _lib.norm(m / "MEMORY.md") for m in _lib.memory_dirs(d.get("cwd")))):
+        return None
+    try:
+        size = Path(path).stat().st_size
+    except OSError:
+        return None
+    if size <= MEMORY_NUDGE_BYTES:
+        return None
+    f = _lib.session_file(d.get("session_id"), "memnudge")
+    if size < _lib.load_json(f, {}).get("size", 0) + MEMORY_NUDGE_REGROWTH:
+        return None
+    _lib.dump_json(f, {"size": size})
+    return ("MEMORY INDEX: MEMORY.md is now %d bytes (about 10,000 is the most it should hold; the health check goes red at 15,000 and Claude "
+            "stops loading what is past 25,000). Fold the oldest lines into topic files, one hub file per subject, and leave one line per hub "
+            "in MEMORY.md. Do this before the next unrelated task, and tell the person what you moved." % size)
+
+
 def main():
     d = _lib.read_input()
     tool = d.get("tool_name", "")
@@ -73,6 +102,10 @@ def main():
         return
     ti = d.get("tool_input") or {}
     path = _lib.target_path(ti)
+    nudge = memory_nudge(d, path)
+    if nudge:
+        _lib.context_for("PostToolUse", nudge)
+        return
     if not PROSE.search(path) or SKIP.search(_lib.norm(path)):
         return
     found = check(_lib.written_text(tool, ti), html=bool(re.search(r"\.html?$", path, re.I)))
