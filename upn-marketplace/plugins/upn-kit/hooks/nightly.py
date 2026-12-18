@@ -175,11 +175,45 @@ def names_job(title, needles):
     return False
 
 
+def repeated_rules(day, days=7, min_times=2):
+    """[(what the rule says, times)] for rules the person taught twice or more in the week ending on `day`, from catch.py's rules.json.
+    One correction is one entry (its "added" date); the same rule saved again is another entry with the same pattern, or the same
+    reason, so those are counted together. A "repeats" list of dates on an entry counts too. Most often first; at most 3."""
+    try:
+        end = datetime.date.fromisoformat(day)
+    except ValueError:
+        return []
+    start = end - datetime.timedelta(days=days - 1)
+
+    def when(v):
+        try:
+            return datetime.date.fromisoformat(str(v)[:10])
+        except ValueError:
+            return None
+
+    groups = {}
+    for r in _lib.load_json(_lib.DATA / "rules.json", {}).get("rules", []):
+        if not isinstance(r, dict):
+            continue
+        key = re.sub(r"\s+", " ", str(r.get("pattern") or r.get("reason") or "")).strip().lower()
+        if not key:
+            continue
+        seen = [when(r.get("added"))] + [when(x) for x in (r.get("repeats") if isinstance(r.get("repeats"), list) else [])]
+        n = sum(1 for x in seen if x and start <= x <= end)
+        if n:
+            g = groups.setdefault(key, [0, str(r.get("reason") or r.get("pattern"))])
+            g[0] += n
+    out = [(clean_line(g[1], 90), g[0]) for g in groups.values() if g[0] >= min_times]
+    return sorted(out, key=lambda x: -x[1])[:3]
+
+
 def night_save(day):
     if second_machine("night save"):
         return 0
     root = brain()
     titles = titles_for(day)
+    repeats = repeated_rules(day)
+    rules_row = ("- %s: rules corrected twice or more this week: %s" % (day, "; ".join("%s (%dx)" % (w, n) for w, n in repeats))) if repeats else None
     for p in find_now_files(root):
         job = p.parent.name.lower()
         words = [w for w in re.split(r"[\s_\-]+", job) if len(w) >= 3]
@@ -196,7 +230,7 @@ def night_save(day):
         log, sep, tail = log.partition("\n## ")
         hdr, *rows = log.split("\n")
         rows = [r for r in rows if r.startswith("- ")]
-        rows = [entry] + rows[:4]
+        rows = [entry] + ([rules_row] if rules_row else []) + [r for r in rows if not r.startswith("- %s: rules corrected" % day)][:4]
         p.write_text(head + "## NIGHT LOG" + hdr + "\n" + "\n".join(rows) + "\n" + (("\n## " + tail) if sep else ""), encoding="utf-8")
     if not (root / ".git").exists():
         print("%s: no git save point in %s (run PROMPT-1); NOW logs written, nothing committed" % (day, root))
