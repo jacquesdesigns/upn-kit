@@ -1171,6 +1171,22 @@ def v13c_cases(tmp, env):
     log.unlink()
     case("v13c doctor: a mirror_log that is not there yet is skipped quietly", "doctor.py", "mirror's own log" not in doctor() and "could not run" not in doctor(), "silent")
 
+    # a mirror that writes one log file per run into a folder (James's script)
+    logdir = tmp / "mirror-logs"
+    logdir.mkdir(exist_ok=True)
+    cfg(mirror_log=str(logdir))
+    (logdir / "mirror-2026-12-04_1700.log").write_text("%s 17:00:00 OK: robocopy exit code 1\n" % d1, encoding="utf-8")
+    (logdir / "mirror-2026-12-11_1700.log").write_text("%s 17:00:00 OK: robocopy exit code 1\n" % d1, encoding="utf-8")
+    case("v13c doctor: mirror_log may be a folder of logs, good runs are silent", "doctor.py", "mirror's own log" not in doctor() and "could not run" not in doctor(), "silent")
+    (logdir / "mirror-2026-12-18_1600.log").write_bytes(("%s 16:30:00 OK: robocopy exit code -1073741502\r\n" % d1).encode("utf-16"))
+    case("v13c doctor: a crash logged OK in the newest log of a folder is RED", "doctor.py", "mirror's own log" in doctor(), "red line found" if "mirror's own log" in doctor() else "missed")
+    for i in range(6):
+        f = logdir / ("newer-%d.log" % i)
+        f.write_text("%s 18:00:00 OK: robocopy exit code 1\n" % d1, encoding="utf-8")
+        os.utime(f, (time.time() + 60 + i, time.time() + 60 + i))
+    case("v13c doctor: only the newest few logs of the folder are read", "doctor.py", "mirror's own log" not in doctor(), "silent")
+    cfg()
+
     # the held-files list from the night save
     held = h / "keyscan-held.txt"
     held.write_text("These files were left out\n\nwiki/oops.md\n", encoding="utf-8")
@@ -1238,6 +1254,12 @@ def v13c_cases(tmp, env):
         case("v13c prompts: the Dropbox rule in CLAUDE.md is asked once with its exact wording", "PROMPT-1.md", "Step 4b" in p1 and "save NEW files into job folders" in p1 and "CLAUDE.md.bak" in p1, "Step 4b present")
         case("v13c prompts: Prompt 2 compares the two Claude versions, offers the deny lines, names the key scan", "PROMPT-2.md",
              "claude --version" in p2 and "anthropic.claude-code" in p2 and "settings_deny.py\" --apply" in p2 and "checked for pasted secret keys" in p2, "all three present")
+        case("v13c prompts: a root MEMORY.md named by CLAUDE.md moves with its line, a memory index of another project is left alone", "PROMPT-1.md",
+             "names the root `MEMORY.md`" in p1 and "never leave `claude.md` pointing" in p1.lower() and "left alone" in p1 and "folder may be empty" in p1, "Step 2 covers it")
+        case("v13c prompts: a mirror that logs one file per run and an 'only when asked' Dropbox rule are covered", "PROMPT-1.md",
+             "one log file per run" in p1 and "only save into Dropbox when I ask" in p1 and "Second Brain Dropbox Mirror" in p1, "Steps 3 and 4b cover it")
+        case("v13c prompts: old studio skills AND agents are moved aside after a yes, the Dropbox plugin twice is ignored", "PROMPT-2.md",
+             "studio-builder.md" in p2 and "agents-retired-2-oct" in p2 and "skills-retired-2-oct" in p2 and "Never delete" in p2 and "dropbox~g2" in p2 and "taste-review" in p2, "Step 2 covers it")
         bad = [n for n, t in (("PROMPT-1", p1), ("PROMPT-2", p2), ("WHATS-NEW", wn)) if "\u2014" in t or re.search(r"\w -- \w", t)]
         case("v13c prompts: no em dashes or double dashes", "PROMPT-1.md, PROMPT-2.md, WHATS-NEW-1.3.md", not bad, ", ".join(bad) or "clean")
         case("v13c notes: WHATS-NEW-1.3.md is at most 12 lines", "WHATS-NEW-1.3.md", 0 < len(wn.strip().splitlines()) <= 12, "%d lines" % len(wn.strip().splitlines()))

@@ -40,9 +40,17 @@ Check each, tell me what is there, and for anything already there say "already i
 
 Test: print a table of every item with its version and PASS/FAIL.
 
-## Step 2: retire the 2 October studio skills
+## Step 2: retire the 2 October studio skills and agents
 
-The kit replaces the nine studio skills I was given on 2 October. If any of `studio`, `studio-check`, `judge`, `court`, `rubric`, `score`, `go-live`, `reverse`, `taste-review` exist in `%USERPROFILE%\.claude\skills`, show me the list and, after my yes, move each folder to `%USERPROFILE%\.claude\skills-retired-2-oct\`. My `Studio\taste` folder (reversal log, lessons, stance) stays exactly where it is; the new skills use it.
+Already done if none of the skills below exist in `%USERPROFILE%\.claude\skills` and neither of the two agents exists in `%USERPROFILE%\.claude\agents`. Say "already done, skipping" and go on.
+
+Why: the kit carries newer copies of the same skills, and if the old ones stay, every one of them shows up twice and Claude may pick the old copy.
+
+1. The skills: `studio`, `studio-check`, `judge`, `court`, `rubric`, `score`, `go-live`, `reverse`, `taste-review`. Some may be missing; list only the ones that are there. The agents: `studio-builder.md` and `studio-judge.md` in `%USERPROFILE%\.claude\agents`.
+2. Show me the list and ask once (recommended: yes). After my yes, move each skill folder to `%USERPROFILE%\.claude\skills-retired-2-oct\` and each agent file to `%USERPROFILE%\.claude\agents-retired-2-oct\`. Never delete. On "no" or "later", change nothing and write "skipped by choice" in the report; the kit still works, it just shows two copies.
+3. My `Studio\taste` folder and the old studio kit's own folder `%USERPROFILE%\.claude\studio-kit` (its config and Python) stay exactly where they are; the new skills use the taste folder.
+4. If my plugin list or my synced plugins show the Dropbox plugin twice (for example `dropbox` and `dropbox~g2`), ignore it: it comes from claude.ai, not from this kit, and it is not mine to remove here.
+5. Test: list the skills and agents folders again. PASS if the retired names are gone from them and present in the retired folders (or I chose to skip).
 
 ## Step 3: install the kit
 

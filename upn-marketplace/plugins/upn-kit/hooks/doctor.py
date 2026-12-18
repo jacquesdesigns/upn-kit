@@ -10,7 +10,7 @@ negative (RED); and, as a plain line that is never red, no NOW.md job files at a
 tooling files (scripts, settings) that tonight's night save will not commit (RED; the types are read from nightly.py's
 own TEXT list, so the two cannot drift apart).
 The mirror checks need config.json keys "mirror_task" (Windows scheduled task name) and "mirror_script" (path of its script);
-without them those two checks are skipped, not guessed. A third, "mirror_log" (path of the log the mirror script writes), lets the doctor
+without them those two checks are skipped, not guessed. A third, "mirror_log" (path of the log the mirror script writes, or of the folder it writes one log per run into), lets the doctor
 catch a mirror script that calls a robocopy crash (a negative exit code) OK: RED. And keyscan-held.txt in the kit folder (files the
 night save held back because they look like they hold a key): AMBER while it exists.
 """
@@ -212,6 +212,18 @@ def read_log(path):
     return raw.decode("utf-8-sig", "replace")
 
 
+MIRROR_LOG_FILES = 5
+
+
+def read_mirror_logs(path):
+    """The text to check: a log file as it is, or, when mirror_log names a folder (a script that writes one log file per run), the newest few files in it."""
+    p = Path(path)
+    if p.is_dir():
+        files = sorted((f for f in p.iterdir() if f.is_file() and f.suffix.lower() in (".log", ".txt")), key=lambda f: f.stat().st_mtime)
+        return "\n".join(read_log(f) for f in files[-MIRROR_LOG_FILES:])
+    return read_log(p)
+
+
 def mirror_log_lines(text, now=None):
     """RED lines for a mirror log that records a robocopy crash (negative exit code) as OK. Only the last MIRROR_LOG_TAIL lines are read; a line
     with a date older than MIRROR_LOG_DAYS days is ignored, a line with no readable date counts."""
@@ -340,9 +352,9 @@ def lines():
         if ".claude\\projects" not in t and not any(str(m).lower().replace("/", "\\") in t for m in mems):
             out.append("RED: the memory folder is not in the mirror script %s" % script)
     mlog = cfg.get("mirror_log") if _lib.role() == "main" else None
-    if mlog and Path(mlog).is_file():
+    if mlog and Path(mlog).exists():
         try:
-            out.extend(mirror_log_lines(read_log(mlog)))
+            out.extend(mirror_log_lines(read_mirror_logs(mlog)))
         except OSError:
             pass
     for check in (check_untracked_tooling, check_now_sizes):
