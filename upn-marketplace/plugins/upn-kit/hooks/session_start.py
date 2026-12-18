@@ -33,7 +33,7 @@ OPEN_DAYS = 7
 SHIM = '''"""Written by the UPN kit at every session start. Task Scheduler runs this; it finds the kit and runs the nightly jobs."""
 import json, os, subprocess, sys
 from pathlib import Path
-cfg = json.loads((Path(__file__).parent / "config.json").read_text("utf-8"))
+cfg = json.loads((Path(__file__).parent / "config.json").read_text("utf-8-sig"))   # utf-8-sig: Notepad may have put a byte order mark in it
 nightly = Path(cfg["kit_root"]) / "hooks" / "nightly.py"
 sys.exit(subprocess.call([sys.executable, str(nightly)] + sys.argv[1:]))
 '''

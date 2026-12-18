@@ -1216,6 +1216,16 @@ def v13c_cases(tmp, env):
     r = subprocess.run([PY, "-c", "import nightly; print(nightly.repeated_rules('%s'))" % d1], capture_output=True, text=True, cwd=str(HERE), env=env13)
     case("v13c night notes: a rule with a repeat date today is listed as taught twice", "nightly.repeated_rules", "(2" in r.stdout or ", 2)" in r.stdout, r.stdout.strip()[:100])
 
+    # the shim Task Scheduler runs must read a config.json that starts with a byte order mark
+    shim_dir = tmp / "shim-bom"
+    shim_dir.mkdir(exist_ok=True)
+    src = (HERE / "session_start.py").read_text("utf-8")
+    shim_text = src.split("SHIM = '''", 1)[1].split("'''", 1)[0]
+    (shim_dir / "run-nightly.py").write_text(shim_text, encoding="utf-8")
+    (shim_dir / "config.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"kit_root": str(HERE.parent)}).encode())
+    r = subprocess.run([PY, str(shim_dir / "run-nightly.py"), "--no-such-job"], capture_output=True, text=True, encoding="utf-8", env=env13)
+    case("v13c night shim: a config.json with a byte order mark is read", "run-nightly.py", "JSONDecodeError" not in r.stderr and "Traceback" not in r.stderr.split("nightly.py")[0], (r.stderr or r.stdout).strip()[:100] or "ran")
+
     # the prompts and the notes beside the kit (the repo root is four folders above hooks/)
     top = HERE.parent.parent.parent.parent
     p1 = (top / "PROMPT-1.md").read_text("utf-8") if (top / "PROMPT-1.md").exists() else ""
